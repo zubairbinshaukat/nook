@@ -85,6 +85,8 @@ export const Bridge = {
    * what Rust worked out from the relay, not something the page says.
    */
   focusSession: (sessionId: string) => call<boolean>("focus_session", { sessionId }),
+  /** The same, for what must say why it failed: false is no window, and a refusal carries Rust's own sentence (T3 Code's). */
+  focusSessionOrThrow: (sessionId: string) => callOrThrow<boolean>("focus_session", { sessionId }),
 
   /**
    * Opens a file a reply names in the editor its session runs in. The session

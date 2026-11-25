@@ -11,6 +11,7 @@ import { ICONS } from "./icons";
 const TARGET_ICONS: Record<Exclude<TargetKind, "unknown">, string> = {
   vscode: ICONS.editorWindow,
   cursor: ICONS.editorWindow,
+  t3code: ICONS.editorWindow,
   terminal: ICONS.terminalWindow,
   claude: ICONS.comment,
 };

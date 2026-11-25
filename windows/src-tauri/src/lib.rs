@@ -29,6 +29,8 @@ mod settings;
 mod shelf;
 mod shortcut;
 mod statusline;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod t3code;
 mod target;
 mod tray;
 mod update;
@@ -261,14 +263,21 @@ fn open_claude_app() -> bool {
 /// (target.rs), and a session nothing is known about goes nowhere.
 ///
 /// Off the main thread: it lists every window, and may wait on another program's.
+///
+/// Ok(false) is "no window to go to"; Err is a sentence that says why (T3 Code,
+/// which can be asked to open the session's folder when its window is not there).
 #[tauri::command(async)]
-fn focus_session(sessions: State<Sessions>, session_id: String) -> bool {
+fn focus_session(sessions: State<Sessions>, session_id: String) -> Result<bool, String> {
     let Some(plan) = sessions.plan(&session_id) else {
         log::line("focus session: nothing known of where it runs");
-        return false;
+        return Ok(false);
     };
     let went = go_to(&plan);
-    log::line(format!("focus session in {}: {}", plan.target.label, if went { "done" } else { "no window to go to" }));
+    match &went {
+        Ok(true) => log::line(format!("focus session in {}: done", plan.target.label)),
+        Ok(false) => log::line(format!("focus session in {}: no window to go to", plan.target.label)),
+        Err(why) => log::line(format!("focus session in {}: not done ({why})", plan.target.label)),
+    }
     went
 }
 
@@ -283,6 +292,7 @@ fn plan_window(plan: &Plan) -> Option<isize> {
     match plan.target.kind {
         Kind::Unknown | Kind::Claude => None,
         Kind::Terminal => target::terminal_window(&platform::top_windows(), &chain, cwd),
+        Kind::T3Code => target::t3_window(&platform::top_windows(), &chain, plan.target.pid, cwd),
         Kind::Vscode | Kind::Cursor => {
             let pids: Vec<u32> = chain.iter().map(|p| p.pid).collect();
             // The editor the relay named must still be there for one of its windows to be touched.
@@ -294,8 +304,8 @@ fn plan_window(plan: &Plan) -> Option<isize> {
     }
 }
 
-fn go_to(plan: &Plan) -> bool {
-    match plan.target.kind {
+fn go_to(plan: &Plan) -> Result<bool, String> {
+    Ok(match plan.target.kind {
         Kind::Unknown => false,
         Kind::Claude => open_claude_app(),
         Kind::Terminal => plan_window(plan).is_some_and(platform::bring_forward),
@@ -304,7 +314,23 @@ fn go_to(plan: &Plan) -> bool {
             // No window of it at all: the folder is opened in it, as before.
             None => target::launcher_of(&plan.target).is_some_and(|launcher| open_folder_in(launcher, plan.cwd.clone())),
         },
+        Kind::T3Code => return go_to_t3(plan),
+    })
+}
+
+/// T3 Code: its window comes forward; with none (closed to the tray, restarted
+/// since), the app is asked to open the session's folder with its own `t3`
+/// command, which Nook finds itself (t3code.rs).
+fn go_to_t3(plan: &Plan) -> Result<bool, String> {
+    if let Some(window) = plan_window(plan) {
+        return Ok(platform::bring_forward(window));
     }
+    let cli = t3code::cli().ok_or_else(|| t3code::NO_WAY.to_string())?;
+    t3code::open_app(&cli, plan.cwd.as_deref()).map_err(|failed| {
+        log::line(&failed.detail);
+        failed.say
+    })?;
+    Ok(true)
 }
 
 /// Opens a folder in an editor through its launcher — `code`, `cursor` — when

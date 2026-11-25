@@ -90,11 +90,11 @@ export const isQuestion = (request: SessionRequest): request is QuestionInfo => 
  * Decided once, in Rust, from what nook-hook reports (src-tauri/src/target.rs
  * has the table); every event carries its session's as `target`.
  */
-export type TargetKind = "vscode" | "cursor" | "terminal" | "claude" | "unknown";
+export type TargetKind = "vscode" | "cursor" | "terminal" | "claude" | "t3code" | "unknown";
 
 export interface SessionTarget {
   kind: TargetKind;
-  /** What the app is called: "VS Code", "Cursor", "Windows Terminal", "PowerShell", "Claude". */
+  /** What the app is called: "VS Code", "Cursor", "Windows Terminal", "PowerShell", "Claude", "T3 Code". */
   label: string;
   /** A terminal with tabs: its window comes forward, the session's tab has to be picked by hand. */
   tabbed: boolean;
@@ -103,7 +103,7 @@ export interface SessionTarget {
 /** A session nothing says the place of: it has no ↗. */
 export const NO_TARGET: SessionTarget = { kind: "unknown", label: "", tabbed: false };
 
-const TARGET_KINDS: ReadonlySet<string> = new Set<TargetKind>(["vscode", "cursor", "terminal", "claude", "unknown"]);
+const TARGET_KINDS: ReadonlySet<string> = new Set<TargetKind>(["vscode", "cursor", "terminal", "claude", "t3code", "unknown"]);
 
 /** An event's `target`, if it is one. */
 export function readTarget(value: unknown): SessionTarget | null {
@@ -133,7 +133,8 @@ export function targetTip(session: Pick<ClaudeSession, "target" | "title" | "pro
   switch (kind) {
     case "claude": return tIsland("island.target.openClaude");
     case "vscode":
-    case "cursor": return tIsland("island.target.focus", { target: label });
+    case "cursor":
+    case "t3code": return tIsland("island.target.focus", { target: label });
     case "terminal": return tabbed ? tIsland("island.target.openTab", { target: label, tab: tabName(session) }) : tIsland("island.target.focusWindow", { target: label });
     default: return null;
   }
@@ -144,7 +145,8 @@ export function targetWords(target: SessionTarget): string | null {
   switch (target.kind) {
     case "claude": return tIsland("island.target.openClaude");
     case "vscode":
-    case "cursor": return tIsland("island.target.open", { target: target.label });
+    case "cursor":
+    case "t3code": return tIsland("island.target.open", { target: target.label });
     case "terminal": return tIsland("island.target.openTerminal");
     default: return null;
   }

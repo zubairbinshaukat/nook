@@ -97,7 +97,12 @@ const ENV_CONTEXT: &[(&str, &str)] = &[
     // Set by Nook on a run it started itself (a reply from the island), so the
     // events of that run can be told from a session the user typed in.
     ("nook_reply", "NOOK_REPLY"),
+    // The T3 Code thread a session belongs to, which a reply is sent to. Only a
+    // thread's id is forwarded (see `context_value`): anything else is dropped.
+    ("t3_thread_id", "T3CODE_THREAD_ID"),
 ];
+/// Longest T3 Code thread id forwarded, in characters: they are UUIDs of 36.
+const MAX_THREAD_ID: usize = 64;
 /// The events that say where the session runs — the processes above the relay,
 /// so the island's ↗ can bring the right window forward. A session does not
 /// move between windows, and looking costs a snapshot of every process: it is
@@ -112,6 +117,7 @@ const HOST_BUDGET: Duration = Duration::from_millis(250);
 /// what leaves the relay is a pid and one of these names, nothing else.
 const HOST_NAMES: &[&str] = &[
     "windowsterminal.exe", "code.exe", "code - insiders.exe", "cursor.exe",
+    "t3 code.exe", "t3 code (beta).exe", "t3 code (alpha).exe",
     "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "openconsole.exe",
     "claude.exe", "explorer.exe",
 ];
@@ -706,7 +712,7 @@ fn event_of(mut payload: serde_json::Value, agent: String, arg_event: String) ->
     // events from every terminal, so this is context only — never a filter.
     for (key, var) in ENV_CONTEXT {
         if !map.contains_key(*key) {
-            let value = std::env::var(var).unwrap_or_default();
+            let value = context_value(key, std::env::var(var).unwrap_or_default());
             map.insert((*key).into(), serde_json::Value::String(value));
         }
     }
@@ -755,6 +761,23 @@ fn event_of(mut payload: serde_json::Value, agent: String, arg_event: String) ->
     let mut line = payload.to_string();
     line.push('\n');
     Some(Event { line, name: event, tool_input })
+}
+
+/// What an environment variable of ENV_CONTEXT is forwarded as. All of them go
+/// as they are but the T3 Code thread id, which a reply is addressed with: it is
+/// forwarded only when it is what an id is made of — hex digits and dashes, not
+/// too long — and as nothing otherwise.
+fn context_value(key: &str, value: String) -> String {
+    if key == "t3_thread_id" && !is_thread_id(&value) {
+        return String::new();
+    }
+    value
+}
+
+/// A T3 Code thread id as far as the relay can tell: short, ascii hex and dashes.
+/// The app holds it to its exact shape before it is ever used.
+fn is_thread_id(id: &str) -> bool {
+    (1..=MAX_THREAD_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
 /// A process above the relay: its id, and the name of its image — never a path.
@@ -810,7 +833,7 @@ fn where_json() -> String {
     let chain = chain_within_budget();
     let env: serde_json::Map<String, serde_json::Value> = ENV_CONTEXT
         .iter()
-        .map(|(key, var)| ((*key).to_string(), serde_json::Value::String(std::env::var(var).unwrap_or_default())))
+        .map(|(key, var)| ((*key).to_string(), serde_json::Value::String(context_value(key, std::env::var(var).unwrap_or_default()))))
         .collect();
     let all: Vec<serde_json::Value> = chain.iter().map(|p| serde_json::json!({ "pid": p.pid, "name": p.name })).collect();
     let out = serde_json::json!({
@@ -1409,6 +1432,38 @@ mod tests {
         assert!(reported(&[p(0, "cmd.exe")]).is_none());
         let long: Vec<Proc> = (1..=40).map(|pid| p(pid, "cmd.exe")).collect();
         assert_eq!(reported(&long).unwrap().as_array().unwrap().len(), MAX_ANCESTORS);
+    }
+
+    #[test]
+    fn the_images_of_t3_code_are_named_so_its_window_can_be_found() {
+        let p = |pid: u32, name: &str| Proc { pid, name: name.to_string() };
+        // Claude Code as T3 Code runs it: its own process, a shell, two T3 Code processes, the desktop.
+        let chain = [p(10, "claude.exe"), p(11, "cmd.exe"), p(12, "T3 Code (Beta).exe"), p(13, "T3 Code (Beta).exe"), p(14, "explorer.exe")];
+        assert_eq!(
+            reported(&chain).unwrap(),
+            serde_json::json!([
+                { "pid": 10, "name": "claude.exe" }, { "pid": 11, "name": "cmd.exe" },
+                { "pid": 12, "name": "T3 Code (Beta).exe" }, { "pid": 13, "name": "T3 Code (Beta).exe" },
+                { "pid": 14, "name": "explorer.exe" },
+            ])
+        );
+        // The stable build, and a program that only has T3 in its name.
+        assert!(reported(&[p(1, "T3 Code.exe")]).is_some());
+        assert!(reported(&[p(1, "t3.exe"), p(2, "T3 Code Helper.exe")]).is_none());
+    }
+
+    #[test]
+    fn only_the_id_of_a_t3_code_thread_is_forwarded_as_such() {
+        let id = "0f8b6a3e-4c1d-4e0a-9b7f-2d5a6c8e1f30";
+        assert!(is_thread_id(id));
+        assert_eq!(context_value("t3_thread_id", id.to_string()), id);
+        // Anything that is not an id goes as nothing: a path, a command, a too long run of digits, a letter past f.
+        for bad in ["", "..\\x", "a b", "t3 thread send", "0f8b6a3e;calc", "ghij", &"a".repeat(MAX_THREAD_ID + 1), "é"] {
+            assert_eq!(context_value("t3_thread_id", bad.to_string()), "", "{bad:?}");
+        }
+        // The other variables go as they are.
+        assert_eq!(context_value("entrypoint", "t3-code".to_string()), "t3-code");
+        assert_eq!(context_value("term_program", String::new()), "");
     }
 
     #[test]

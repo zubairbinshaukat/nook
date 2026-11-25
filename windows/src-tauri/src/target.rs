@@ -22,6 +22,8 @@ use std::sync::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::t3code;
+
 /// A process the relay named: its id, and the name of its image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proc {
@@ -36,6 +38,8 @@ pub enum Kind {
     Cursor,
     Terminal,
     Claude,
+    /// T3 Code, the desktop app that runs Claude Code through the Agent SDK (t3code.rs).
+    T3Code,
     Unknown,
 }
 
@@ -92,9 +96,11 @@ const CONSOLE_CLIENTS: &[(&str, &str)] = &[
 ];
 
 /// Every name the relay may give an ancestor (hook/src/main.rs `HOST_NAMES` is
-/// the same list). A chain with any other name in it is not the relay's.
+/// the same list, and a test holds them to it). A chain with any other name in
+/// it is not the relay's.
 const KNOWN_NAMES: &[&str] = &[
     "windowsterminal.exe", "code.exe", "code - insiders.exe", "cursor.exe",
+    "t3 code.exe", "t3 code (beta).exe", "t3 code (alpha).exe",
     "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "openconsole.exe",
     "claude.exe", "explorer.exe",
 ];
@@ -158,9 +164,13 @@ pub struct Context<'a> {
 /// |---|----------------------------------------------------------------------|------------------------------------------|
 /// | 1 | entry point is the Agent SDK (`sdk-…`): no person is in it           | unknown                                  |
 /// | 2 | entry point is the desktop app (`claude-desktop`)                    | claude · "Claude"                        |
+/// | 2b| entry point is T3 Code's (`t3-code`): the app runs the session       | t3code · "T3 Code" · the outermost T3    |
+/// |   | through the Agent SDK, whatever the chain says                       | Code process above, if any               |
 /// | 3 | nearest host above is `Code.exe` — the extension (claude ← Code) or  | vscode · "VS Code" · the outermost       |
 /// |   | the integrated terminal (claude ← shell ← Code)                      | `Code.exe` of the run: it owns the windows |
 /// | 4 | nearest host above is `Cursor.exe`, extension or terminal alike      | cursor · "Cursor" · likewise             |
+/// | 4b| nearest host above is T3 Code (`T3 Code.exe`, `T3 Code (Beta).exe`), | t3code · "T3 Code" · likewise            |
+/// |   | what a terminal of the app runs in                                   |                                          |
 /// | 5 | nearest host above is `WindowsTerminal.exe`, whatever shell it hosts | terminal · "Windows Terminal" · tabbed   |
 /// | 6 | no host above, but a shell (or Claude alone): a console window of    | terminal · "PowerShell" / "Command       |
 /// |   | its own…                                                             | Prompt" / "Terminal" · the outermost of them |
@@ -169,9 +179,15 @@ pub struct Context<'a> {
 /// |   | `TERM_PROGRAM=vscode`)                                               | `editor_from_env`; unknown otherwise     |
 /// | 8 | anything else                                                        | unknown                                  |
 ///
-/// "Host" is a program that owns the window: an editor, or Windows Terminal.
-/// The nearest one wins — Windows Terminal started from VS Code's terminal is
-/// Windows Terminal. Shells on the way are passed over.
+/// "Host" is a program that owns the window: an editor, T3 Code, or Windows
+/// Terminal. The nearest one wins — Windows Terminal started from VS Code's
+/// terminal is Windows Terminal. Shells on the way are passed over.
+///
+/// T3 Code's own sessions (row 2b) are told by their entry point alone, so
+/// that they are T3 Code's wherever its processes run — the entry point is
+/// not the SDK's `sdk-…` of row 1, which is any other program's. A Claude
+/// Code someone started in a terminal of T3 Code (row 4b) says `cli`: its ↗
+/// goes to the app, but it is not one of the app's threads (t3code.rs `reply_thread`).
 pub fn decide(ctx: &Context) -> Target {
     let entry = ctx.entrypoint.to_lowercase();
     if entry.starts_with(SDK_ENTRYPOINT) {
@@ -182,7 +198,14 @@ pub fn decide(ctx: &Context) -> Target {
     }
 
     let chain = ctx.ancestors;
+    if t3code::is_entrypoint(&entry) {
+        let at = chain.iter().position(|p| t3code::is_image(&p.name));
+        return Target::new(Kind::T3Code, at.and_then(|at| t3_main(chain, at)), t3code::LABEL, false);
+    }
     for (at, ancestor) in chain.iter().enumerate() {
+        if t3code::is_image(&ancestor.name) {
+            return Target::new(Kind::T3Code, t3_main(chain, at), t3code::LABEL, false);
+        }
         if let Some(editor) = editor_of(&ancestor.name) {
             // The window belongs to the editor's main process: the last of
             // the editor's own processes on the way up.
@@ -209,6 +232,13 @@ pub fn decide(ctx: &Context) -> Target {
         return Target::new(Kind::Vscode, None, "VS Code", false);
     }
     Target::UNKNOWN
+}
+
+/// The process whose window is T3 Code's: of the T3 Code processes that follow
+/// one another from `at` up the chain (the app starts the one that runs its
+/// server, which starts Claude Code), the last — the app's main process.
+fn t3_main(chain: &[Proc], at: usize) -> Option<u32> {
+    chain[at..].iter().take_while(|p| t3code::is_image(&p.name)).last().map(|p| p.pid)
 }
 
 /// The launcher that opens a folder in the editor a target names.
@@ -262,6 +292,9 @@ struct Host {
     cwd: Option<String>,
     /// `CLAUDE_CODE_ENTRYPOINT`, as the events that carry it said it last.
     entrypoint: String,
+    /// The T3 Code thread the session belongs to (`T3CODE_THREAD_ID`), as the latest event that said one named it:
+    /// only ever a well-formed id (t3code.rs `valid_thread_id`).
+    t3_thread: Option<String>,
     heard: u64,
 }
 
@@ -274,6 +307,9 @@ pub struct Plan {
     pub cwd: Option<String>,
     #[cfg_attr(not(windows), allow(dead_code))]
     pub entrypoint: String,
+    /// The T3 Code thread, for a session T3 Code runs.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub t3_thread: Option<String>,
 }
 
 /// The sessions heard from, by id.
@@ -295,6 +331,9 @@ impl Sessions {
         let text = |map: &serde_json::Map<String, Value>, key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
         let id = Some(text(map, "session_id")).filter(|id| !id.is_empty()).unwrap_or_else(|| ANONYMOUS.to_string());
         let reported = map.remove("ancestors").as_ref().and_then(parse_ancestors);
+        // The thread is kept here and goes no further: the page has no use for it.
+        let thread = Some(text(map, "t3_thread_id")).filter(|thread| t3code::valid_thread_id(thread));
+        map.remove("t3_thread_id");
         // Whatever came under that name is not ours.
         map.remove("target");
 
@@ -307,7 +346,7 @@ impl Sessions {
 
         let chain = match reported {
             Some(mut chain) => {
-                let hosted = chain.iter().any(|p| editor_of(&p.name).is_some() || is_windows_terminal(&p.name));
+                let hosted = chain.iter().any(|p| editor_of(&p.name).is_some() || is_windows_terminal(&p.name) || t3code::is_image(&p.name));
                 if !hosted {
                     let host = host_of(&chain);
                     chain.extend(host);
@@ -327,8 +366,10 @@ impl Sessions {
 
         let entrypoint = Some(text(map, "entrypoint")).filter(|e| !e.is_empty()).or_else(|| known.get(&id).map(|host| host.entrypoint.clone())).unwrap_or_default();
 
+        let t3_thread = thread.or_else(|| known.get(&id).and_then(|host| host.t3_thread.clone()));
+
         *clock += 1;
-        known.insert(id, Host { chain, target: target.clone(), cwd, entrypoint, heard: *clock });
+        known.insert(id, Host { chain, target: target.clone(), cwd, entrypoint, t3_thread, heard: *clock });
         while known.len() > MAX_SESSIONS {
             let Some(oldest) = known.iter().min_by_key(|(_, host)| host.heard).map(|(id, _)| id.clone()) else { break };
             known.remove(&oldest);
@@ -343,7 +384,7 @@ impl Sessions {
     pub fn plan(&self, session_id: &str) -> Option<Plan> {
         let guard = self.known.lock().unwrap();
         let host = guard.0.get(session_id)?;
-        (host.target.kind != Kind::Unknown).then(|| Plan { target: host.target.clone(), chain: host.chain.clone(), cwd: host.cwd.clone(), entrypoint: host.entrypoint.clone() })
+        (host.target.kind != Kind::Unknown).then(|| Plan { target: host.target.clone(), chain: host.chain.clone(), cwd: host.cwd.clone(), entrypoint: host.entrypoint.clone(), t3_thread: host.t3_thread.clone() })
     }
 }
 
@@ -469,6 +510,27 @@ pub fn terminal_window(windows: &[Window], chain: &[Proc], cwd: Option<&str>) ->
         .map(|w| w.hwnd)
 }
 
+/// The window of T3 Code to bring forward for a session. `chain` is what is left
+/// of the session's ancestors once each was checked to still be there; `pid` the
+/// app's main process the relay named, which owns the window.
+///
+/// 1. the window of that very process whose title has the session's folder in it
+///    — T3 Code titles its window after the project or thread it shows;
+/// 2. else the window of that process last used.
+///
+/// None when the app has no window (closed to the tray, or not running any more):
+/// the caller then asks the app, through its `t3` command, to open the folder.
+pub fn t3_window(windows: &[Window], chain: &[Proc], pid: Option<u32>, cwd: Option<&str>) -> Option<isize> {
+    // The app the relay named must still be there, as the program it was.
+    let pid = pid.filter(|pid| chain.iter().any(|p| p.pid == *pid && t3code::is_image(&p.name)))?;
+    let theirs: Vec<&Window> = windows.iter().filter(|w| is_main(w) && w.pid == pid && t3code::is_image(&w.image)).collect();
+    let folder = cwd.map(folder_names).unwrap_or_default().into_iter().next().map(|name| name.to_lowercase());
+    folder
+        .and_then(|name| theirs.iter().find(|w| w.title.to_lowercase().contains(&name)))
+        .or(theirs.first())
+        .map(|w| w.hwnd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,12 +645,74 @@ mod tests {
         assert_eq!(launcher_of(&Target::UNKNOWN), None);
     }
 
+    const T3_THREAD: &str = "0f8b6a3e-4c1d-4e0a-9b7f-2d5a6c8e1f30";
+
+    /// Claude Code as T3 Code runs it: the SDK's own process, a shell, the app's server, the app, the desktop.
+    fn t3_chain() -> [Proc; 6] {
+        [p(10, "claude.exe"), p(11, "cmd.exe"), p(12, "claude.exe"), p(13, "T3 Code (Beta).exe"), p(14, "T3 Code (Beta).exe"), p(1, "explorer.exe")]
+    }
+
+    #[test]
+    fn row_2b_a_session_t3_code_runs_is_t3_codes_wherever_its_processes_are() {
+        // The outermost T3 Code process of the run owns the window, as an editor's main process does.
+        let found = windows("t3-code", "", "", &t3_chain());
+        assert_eq!(found, target(Kind::T3Code, Some(14), "T3 Code", false));
+        assert_eq!(serde_json::to_value(&found).unwrap(), json!({ "kind": "t3code", "pid": 14, "label": "T3 Code", "tabbed": false }));
+        let stable = [p(10, "claude.exe"), p(13, "T3 Code.exe"), p(1, "explorer.exe")];
+        assert_eq!(windows("T3-Code", "", "", &stable), target(Kind::T3Code, Some(13), "T3 Code", false));
+        // Without a chain — Linux, or an event that carries none yet — it is T3 Code's all the same, with no window to name.
+        assert_eq!(windows("t3-code", "", "", &[]), target(Kind::T3Code, None, "T3 Code", false));
+        assert_eq!(windows("t3-code", "", "", &[p(10, "claude.exe"), p(1, "explorer.exe")]), target(Kind::T3Code, None, "T3 Code", false));
+        // The entry point is what says it: a chain with a terminal above T3 Code's own server (`t3 serve`) is not Windows Terminal's.
+        let served = [p(10, "claude.exe"), p(15, "pwsh.exe"), p(50, "WindowsTerminal.exe")];
+        assert_eq!(windows("t3-code", "", "guid", &served), target(Kind::T3Code, None, "T3 Code", false));
+        // The Agent SDK of any other program is still nobody's: row 1 comes first.
+        for entry in ["sdk-ts", "sdk-cli", "sdk-t3-code"] {
+            assert_eq!(windows(entry, "", "", &t3_chain()), Target::UNKNOWN);
+        }
+        // And the other names that contain a part of it are not T3 Code's.
+        assert_eq!(windows("t3", "", "", &[]), Target::UNKNOWN);
+        assert_eq!(windows("t3-code-x", "", "", &[p(1, "explorer.exe")]), Target::UNKNOWN);
+    }
+
+    #[test]
+    fn row_4b_a_terminal_of_t3_code_goes_to_the_app() {
+        // Claude Code typed in a terminal of the app: its entry point is the command line's.
+        let terminal = [p(10, "claude.exe"), p(15, "pwsh.exe"), p(16, "conhost.exe"), p(13, "T3 Code (Beta).exe"), p(14, "T3 Code (Beta).exe"), p(1, "explorer.exe")];
+        assert_eq!(windows("cli", "", "", &terminal), target(Kind::T3Code, Some(14), "T3 Code", false));
+        // The nearest host wins, as everywhere: T3 Code started from VS Code's terminal is T3 Code, and the other way round.
+        let nested = [p(10, "claude.exe"), p(13, "T3 Code.exe"), p(15, "pwsh.exe"), p(20, "Code.exe")];
+        assert_eq!(windows("cli", "vscode", "", &nested), target(Kind::T3Code, Some(13), "T3 Code", false));
+        let inside = [p(10, "claude.exe"), p(15, "pwsh.exe"), p(20, "Code.exe"), p(13, "T3 Code.exe")];
+        assert_eq!(windows("cli", "vscode", "", &inside).kind, Kind::Vscode);
+        // A shell on the way is passed over, and a Windows Terminal above the app is not the nearest host.
+        let from_terminal = [p(10, "claude.exe"), p(13, "T3 Code.exe"), p(15, "pwsh.exe"), p(50, "WindowsTerminal.exe")];
+        assert_eq!(windows("cli", "", "guid", &from_terminal), target(Kind::T3Code, Some(13), "T3 Code", false));
+        // Other programs of the same name's start are not it.
+        assert_eq!(windows("cli", "", "", &[p(10, "claude.exe"), p(1, "explorer.exe")]).kind, Kind::Terminal);
+    }
+
+    #[test]
+    fn the_names_the_relay_may_give_are_the_names_this_side_knows() {
+        // The two lists are written twice, in two crates: this reads the relay's own source.
+        let source = include_str!("../../hook/src/main.rs");
+        let block = source.split("const HOST_NAMES: &[&str] = &[").nth(1).and_then(|rest| rest.split("];").next()).expect("the relay's HOST_NAMES");
+        let relay: std::collections::BTreeSet<String> = block.split('"').skip(1).step_by(2).map(str::to_string).collect();
+        let ours: std::collections::BTreeSet<String> = KNOWN_NAMES.iter().map(|name| name.to_string()).collect();
+        assert_eq!(relay, ours);
+        // What T3 Code is told by is in both.
+        assert!(t3code::IMAGES.iter().all(|image| ours.contains(*image)));
+    }
+
     #[test]
     fn a_chain_is_read_whole_or_not_at_all() {
         let good = json!([{ "pid": 10, "name": "claude.exe" }, { "pid": 15, "name": "pwsh.exe" }, { "pid": 50, "name": "WindowsTerminal.exe" }]);
         assert_eq!(parse_ancestors(&good).unwrap(), vec![p(10, "claude.exe"), p(15, "pwsh.exe"), p(50, "WindowsTerminal.exe")]);
+        let t3 = json!([{ "pid": 10, "name": "claude.exe" }, { "pid": 13, "name": "T3 Code (Beta).exe" }, { "pid": 14, "name": "T3 Code.exe" }]);
+        assert_eq!(parse_ancestors(&t3).unwrap(), vec![p(10, "claude.exe"), p(13, "T3 Code (Beta).exe"), p(14, "T3 Code.exe")]);
         for bad in [
             json!("WindowsTerminal.exe"),
+            json!([{ "pid": 10, "name": "T3 Code Helper (Renderer).exe" }]),
             json!([]),
             json!([{ "pid": 10 }]),
             json!([{ "name": "cmd.exe" }]),
@@ -734,6 +858,59 @@ mod tests {
         assert_eq!(sessions.note(&mut cursor, false, |_| panic!("not asked")).kind, Kind::Cursor);
     }
 
+    #[test]
+    fn the_thread_of_a_t3_code_session_is_kept_checked_and_told_to_nobody() {
+        let sessions = Sessions::default();
+        let chain = serde_json::to_value(t3_chain().iter().map(|p| json!({ "pid": p.pid, "name": p.name })).collect::<Vec<_>>()).unwrap();
+        let mut start = event("t", "SessionStart", json!({ "ancestors": chain, "entrypoint": "t3-code", "t3_thread_id": T3_THREAD }));
+        let target = sessions.note(&mut start, false, |_| panic!("T3 Code is a host: not asked for another"));
+        assert_eq!(target, self::target(Kind::T3Code, Some(14), "T3 Code", false));
+        // The page is told where it runs, and has no use for the thread: it is not on the event it gets.
+        assert_eq!(start["target"]["kind"], "t3code");
+        assert!(start.get("t3_thread_id").is_none() && start.get("ancestors").is_none());
+        let plan = sessions.plan("t").unwrap();
+        assert_eq!((plan.t3_thread.as_deref(), plan.entrypoint.as_str(), plan.target.kind), (Some(T3_THREAD), "t3-code", Kind::T3Code));
+        assert_eq!(plan.chain.len(), 6);
+
+        // The events that follow carry the thread again, or none: the session keeps the one it has.
+        sessions.note(&mut event("t", "PreToolUse", json!({ "entrypoint": "t3-code", "t3_thread_id": "" })), false, nobody);
+        assert_eq!(sessions.plan("t").unwrap().t3_thread.as_deref(), Some(T3_THREAD));
+        // A thread that is no id changes nothing, and is not kept.
+        for bad in ["--help", "x & calc", "0f8b6a3e", "0f8b6a3e-4c1d-4e0a-9b7f-2d5a6c8e1f30 -x", "../../t3"] {
+            sessions.note(&mut event("t", "PreToolUse", json!({ "entrypoint": "t3-code", "t3_thread_id": bad })), false, nobody);
+            assert_eq!(sessions.plan("t").unwrap().t3_thread.as_deref(), Some(T3_THREAD), "{bad:?}");
+            let mut other = event("u", "SessionStart", json!({ "entrypoint": "t3-code", "t3_thread_id": bad }));
+            sessions.note(&mut other, false, nobody);
+            assert!(other.get("t3_thread_id").is_none());
+        }
+        // The latest well-formed one is the session's: a session resumed in another thread.
+        let moved = "11111111-2222-4333-8444-555555555555";
+        sessions.note(&mut event("t", "UserPromptSubmit", json!({ "entrypoint": "t3-code", "t3_thread_id": moved })), false, nobody);
+        assert_eq!(sessions.plan("t").unwrap().t3_thread.as_deref(), Some(moved));
+        // Another session has its own, and none is none.
+        assert_eq!(sessions.plan("u").unwrap().t3_thread, None);
+        sessions.note(&mut event("v", "SessionStart", json!({})), false, nobody);
+        assert!(sessions.plan("v").is_none());
+        // A session that is over is forgotten with its thread.
+        sessions.note(&mut event("t", "SessionEnd", json!({ "t3_thread_id": T3_THREAD })), false, nobody);
+        assert!(sessions.plan("t").is_none());
+    }
+
+    #[test]
+    fn a_terminal_of_t3_code_has_the_apps_window_but_no_thread_to_reply_to() {
+        let sessions = Sessions::default();
+        let chain = json!([
+            { "pid": 10, "name": "claude.exe" }, { "pid": 15, "name": "pwsh.exe" },
+            { "pid": 13, "name": "T3 Code (Beta).exe" }, { "pid": 14, "name": "T3 Code (Beta).exe" },
+        ]);
+        // The thread's id is in the terminal's environment too: its entry point says what it is.
+        let mut start = event("c", "SessionStart", json!({ "ancestors": chain, "entrypoint": "cli", "t3_thread_id": T3_THREAD }));
+        assert_eq!(sessions.note(&mut start, false, nobody), self::target(Kind::T3Code, Some(14), "T3 Code", false));
+        let plan = sessions.plan("c").unwrap();
+        assert_eq!(plan.t3_thread.as_deref(), Some(T3_THREAD));
+        assert!(t3code::reply_thread(&plan.entrypoint, plan.t3_thread.as_deref()).is_err());
+    }
+
     fn window(hwnd: isize, pid: u32, image: &str, title: &str) -> Window {
         Window { hwnd, pid, image: image.to_string(), class: "Chrome_WidgetWin_1".to_string(), title: title.to_string(), visible: true, owner: 0 }
     }
@@ -779,6 +956,36 @@ mod tests {
         assert!(title_names("x — nook [WSL: Ubuntu] — Visual Studio Code", "Nook"));
         assert!(!title_names("x - nookery - Visual Studio Code", "nook"));
         assert_eq!(folder_names("C:\\Users\\me\\code\\nook\\windows\\src"), ["src", "windows", "nook", "code"]);
+    }
+
+    #[test]
+    fn t3_code_comes_forward_on_its_own_window() {
+        let t3 = |hwnd: isize, pid: u32, title: &str| window(hwnd, pid, "t3 code (beta).exe", title);
+        let chain = t3_chain();
+        let windows = [
+            window(1, 90, "chrome.exe", "nook - Google Chrome"),
+            t3(2, 14, "atlas — T3 Code (Beta)"),
+            t3(3, 14, "nook — T3 Code (Beta)"),
+            window(4, 21, "code.exe", "nook - Visual Studio Code"),
+        ];
+        // The window whose title has the session's folder in it, else the one last used.
+        assert_eq!(t3_window(&windows, &chain, Some(14), Some("D:\\work\\personal\\nook")), Some(3));
+        assert_eq!(t3_window(&windows, &chain, Some(14), Some("D:\\work\\other")), Some(2));
+        assert_eq!(t3_window(&windows, &chain, Some(14), None), Some(2));
+        // The app the relay named is not there (another process holds that pid now, or none was named): no window is touched.
+        assert_eq!(t3_window(&windows, &chain[..4], Some(14), None), None);
+        assert_eq!(t3_window(&windows, &chain, None, None), None);
+        assert_eq!(t3_window(&windows, &[p(14, "chrome.exe")], Some(14), None), None);
+        // Another T3 Code process's window is not this session's, and neither is another program's on that pid.
+        assert_eq!(t3_window(&[t3(5, 99, "x — T3 Code (Beta)")], &chain, Some(14), None), None);
+        assert_eq!(t3_window(&[window(6, 14, "chrome.exe", "x")], &chain, Some(14), None), None);
+        // A hidden window (closed to the tray), an owned one, one with no title: none, and `t3 app` takes over.
+        let mut hidden = t3(7, 14, "nook — T3 Code (Beta)");
+        hidden.visible = false;
+        let mut owned = t3(8, 14, "nook — T3 Code (Beta)");
+        owned.owner = 3;
+        assert_eq!(t3_window(&[hidden, owned, t3(9, 14, "")], &chain, Some(14), None), None);
+        assert_eq!(t3_window(&[], &chain, Some(14), None), None);
     }
 
     fn pseudo(hwnd: isize, pid: u32, owner: isize) -> Window {

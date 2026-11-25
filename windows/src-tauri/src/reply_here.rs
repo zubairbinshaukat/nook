@@ -13,6 +13,10 @@
 //                   or Cursor, through the extension's own `open` link; Enter is the
 //                   user's.
 //
+// A session T3 Code runs has no window to type into: its reply is handed to T3 Code's
+// own command (`t3 thread send`, t3code.rs), the text on stdin, and is Ok("typed") once
+// the command said the thread has it — as good as sent, as a typed reply is.
+//
 // Nothing here trusts the page. The session is named by its id and its window is
 // found as the ↗ finds it (lib.rs `plan_window`). The page's `title` is used for
 // one comparison — is the terminal showing this conversation? — and for nothing
@@ -196,14 +200,14 @@ pub async fn session_reply_reachable(sessions: State<'_, Sessions>, session_id: 
         return Ok(false);
     }
     let Some(plan) = sessions.plan(&session_id) else { return Ok(false) };
-    Ok(tauri::async_runtime::spawn_blocking(move || imp::reachable(&plan)).await.unwrap_or(false))
+    Ok(tauri::async_runtime::spawn_blocking(move || imp::reachable(&plan, &session_id)).await.unwrap_or(false))
 }
 
 #[cfg(not(windows))]
 mod imp {
     use crate::target::Plan;
 
-    pub fn reachable(_plan: &Plan) -> bool {
+    pub fn reachable(_plan: &Plan, _session_id: &str) -> bool {
         false
     }
 
@@ -218,7 +222,7 @@ mod imp {
 
     use super::{clean_text, key_actions, panel_scheme, prompt_link, shows_conversation, KeyAction, MIN_TITLE_CHARS};
     use crate::target::{self, Kind, Plan};
-    use crate::{links, log, platform};
+    use crate::{links, log, platform, t3code};
 
     /// How long a window gets to be in front once asked.
     const FRONT_WAIT_MS: u64 = 600;
@@ -228,10 +232,12 @@ mod imp {
     const CHUNK: usize = 32;
     const CHUNK_PAUSE: Duration = Duration::from_millis(12);
 
-    pub fn reachable(plan: &Plan) -> bool {
+    pub fn reachable(plan: &Plan, session_id: &str) -> bool {
         match plan.target.kind {
             Kind::Terminal => crate::plan_window(plan).is_some(),
             Kind::Vscode | Kind::Cursor => target::is_extension(&plan.entrypoint) && crate::plan_window(plan).is_some(),
+            // No window is needed: a thread to send to, and the command that sends.
+            Kind::T3Code => t3_thread(plan, session_id).is_ok() && t3code::cli().is_some(),
             Kind::Claude | Kind::Unknown => false,
         }
     }
@@ -245,6 +251,7 @@ mod imp {
         let done = match plan.target.kind {
             Kind::Terminal => type_in_terminal(plan, title, &text),
             Kind::Vscode | Kind::Cursor => prefill_panel(plan, session_id, &text),
+            Kind::T3Code => send_to_thread(plan, session_id, &text),
             Kind::Claude | Kind::Unknown => Err("This session's window can't be typed into.".to_string()),
         };
         match &done {
@@ -252,6 +259,27 @@ mod imp {
             Err(why) => log::line(format!("reply here in {}: not done ({why})", plan.target.label)),
         }
         done
+    }
+
+    /// The T3 Code thread a session's reply goes to — or why there is none: only a Claude Code session
+    /// T3 Code runs has one (a Codex session or a Cursor agent's never does, whatever said it).
+    fn t3_thread<'a>(plan: &'a Plan, session_id: &str) -> Result<&'a str, &'static str> {
+        if session_id.starts_with("codex:") || session_id.starts_with("cursor:") {
+            return Err("Only a Claude Code session can be answered in T3 Code.");
+        }
+        t3code::reply_thread(&plan.entrypoint, plan.t3_thread.as_deref())
+    }
+
+    /// C: handed to the thread, by T3 Code's own command. Err whenever it was not taken: nothing
+    /// is sent twice, and the page keeps what was typed.
+    fn send_to_thread(plan: &Plan, session_id: &str, text: &str) -> Result<String, String> {
+        let thread = t3_thread(plan, session_id)?;
+        let cli = t3code::cli().ok_or("Nook can't find T3 Code's `t3` command.")?;
+        t3code::send(&cli, thread, text).map_err(|failed| {
+            log::line(&failed.detail);
+            failed.say
+        })?;
+        Ok("typed".into())
     }
 
     /// A: typed into the terminal's window.
