@@ -118,6 +118,21 @@ fn link_scheme(image: &str) -> Option<&'static str> {
     }
 }
 
+/// The scheme of the link that puts a reply in the Claude Code panel of the
+/// editor a session runs in — or why there is none. Only a Claude Code session
+/// in the extension's own panel has such a panel: a Codex session or a Cursor
+/// agent's (their ids start `codex:` and `cursor:`) never does, whatever editor
+/// it is in, and a Claude Code run in an editor's terminal is typed to, not linked.
+fn panel_scheme(editor_image: Option<&str>, entrypoint: &str, session_id: &str) -> Result<&'static str, String> {
+    if session_id.starts_with("codex:") || session_id.starts_with("cursor:") {
+        return Err("Only a Claude Code session has a panel to put a reply in.".into());
+    }
+    if !crate::target::is_extension(entrypoint) {
+        return Err("This session runs in the editor's terminal, which can't be picked from outside.".into());
+    }
+    editor_image.and_then(link_scheme).ok_or_else(|| "Nook doesn't know this editor's link.".to_string())
+}
+
 /// Everything but A-Z a-z 0-9 - . _ ~ as the percent-encoding of its UTF-8 bytes.
 fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
@@ -201,9 +216,9 @@ mod imp {
 mod imp {
     use std::time::Duration;
 
-    use super::{clean_text, key_actions, link_scheme, prompt_link, shows_conversation, KeyAction, MIN_TITLE_CHARS};
+    use super::{clean_text, key_actions, panel_scheme, prompt_link, shows_conversation, KeyAction, MIN_TITLE_CHARS};
     use crate::target::{self, Kind, Plan};
-    use crate::{log, platform};
+    use crate::{links, log, platform};
 
     /// How long a window gets to be in front once asked.
     const FRONT_WAIT_MS: u64 = 600;
@@ -294,17 +309,20 @@ mod imp {
 
     /// B: the prompt box of the Claude Code panel, through the extension's link.
     fn prefill_panel(plan: &Plan, session_id: &str, text: &str) -> Result<String, String> {
-        if !target::is_extension(&plan.entrypoint) {
-            return Err("This session runs in the editor's terminal, which can't be picked from outside.".into());
-        }
-        let scheme = target::editor_image(&plan.target).and_then(link_scheme).ok_or("Nook doesn't know this editor's link.")?;
+        let scheme = panel_scheme(target::editor_image(&plan.target), &plan.entrypoint, session_id)?;
         let link = prompt_link(scheme, session_id, text)?;
+        // How the editor can be told to open it, before anything is moved: when it can't, nothing was done
+        // and the reply says why. The editor's own command is the way — a link handed to Windows goes to
+        // its Microsoft Store prompt when no program is registered for it (links.rs).
+        let way = links::prepare(scheme, &link)?;
         // The link opens in whichever window is in front: the session's first.
         let hwnd = crate::plan_window(plan).ok_or("This session's window couldn't be found.")?;
         if !platform::bring_forward(hwnd) {
             return Err("Its editor couldn't be brought forward.".into());
         }
-        platform::open_url(&link);
+        if !links::run(&way) {
+            return Err("Its editor's command did not start.".into());
+        }
         Ok("prefilled".into())
     }
 }
@@ -410,6 +428,29 @@ mod tests {
         assert_eq!(link_scheme("cursor.exe"), Some("cursor"));
         assert_eq!(link_scheme("chrome.exe"), None);
         assert_eq!(link_scheme(""), None);
+    }
+
+    #[test]
+    fn only_a_claude_code_panel_takes_a_link_and_each_editor_has_its_scheme() {
+        // Claude Code's extension, in each of the editors it runs in.
+        assert_eq!(panel_scheme(Some("code.exe"), "claude-vscode", "019e2b4c-7f10"), Ok("vscode"));
+        assert_eq!(panel_scheme(Some("code - insiders.exe"), "claude-vscode", "019e2b4c-7f10"), Ok("vscode-insiders"));
+        assert_eq!(panel_scheme(Some("cursor.exe"), "claude-vscode", "019e2b4c-7f10"), Ok("cursor"));
+        // Claude Code in an editor's terminal: typed to, never linked.
+        assert!(panel_scheme(Some("code.exe"), "cli", "019e2b4c-7f10").is_err());
+        assert!(panel_scheme(Some("cursor.exe"), "", "019e2b4c-7f10").is_err());
+        // A Codex session or Cursor's own agent has no Claude Code panel, even in an editor, even with the
+        // extension's entry point said: nothing is opened.
+        for id in ["codex:019e2b4c-7f10", "cursor:7f10-aa"] {
+            for image in ["code.exe", "cursor.exe", "code - insiders.exe"] {
+                let said = panel_scheme(Some(image), "claude-vscode", id);
+                assert_eq!(said, Err("Only a Claude Code session has a panel to put a reply in.".to_string()), "{id} in {image}");
+                assert!(panel_scheme(Some(image), "", id).is_err());
+            }
+        }
+        // An editor Nook has no link for.
+        assert!(panel_scheme(Some("notepad.exe"), "claude-vscode", "abc").is_err());
+        assert!(panel_scheme(None, "claude-vscode", "abc").is_err());
     }
 
     #[test]

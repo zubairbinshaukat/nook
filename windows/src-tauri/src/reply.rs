@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::platform::usable_path_dir;
 use crate::{log, platform, settings};
 
 /// The longest text sent, in characters (as in Coucou).
@@ -203,19 +204,6 @@ fn candidates(stem: &str, dirs: &[PathBuf], windows: bool) -> Vec<PathBuf> {
     } else {
         dirs.iter().map(|d| d.join(stem)).collect()
     }
-}
-
-/// A PATH entry worth looking in: absolute (never the current folder, where a
-/// file could be planted) and, on Windows, not the Store's alias folder, whose
-/// `codex.exe` is the desktop app's launcher, not the command-line tool.
-fn usable_path_dir(dir: &Path, windows: bool) -> bool {
-    if !dir.is_absolute() {
-        return false;
-    }
-    !(windows
-        && dir
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("WindowsApps")))
 }
 
 #[cfg(unix)]

@@ -93,9 +93,65 @@ pub fn no_console(cmd: &mut Command) -> &mut Command {
     cmd.creation_flags(CREATE_NO_WINDOW)
 }
 
-pub fn open_url(url: &str) {
-    let _ = no_console(Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]))
-        .spawn();
+/// Hands a link to the system's own handler for it. A web address always goes;
+/// any other kind only when a program is registered for it (`scheme_registered`):
+/// with none, Windows would not open anything but show its Microsoft Store
+/// prompt. False when the link was refused for that, or did not start.
+pub fn open_url(url: &str) -> bool {
+    if !super::may_open(url, scheme_registered) {
+        return false;
+    }
+    no_console(Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url])).spawn().is_ok()
+}
+
+/// Whether a program is registered to open links of `scheme` (`vscode`, `claude`…):
+/// the registry's own record of it, which is what the system looks in before it
+/// decides to offer the Store.
+pub fn scheme_registered(scheme: &str) -> bool {
+    super::scheme_registered_in(scheme, registry_has)
+}
+
+/// Whether a key under `HKEY_CLASSES_ROOT` is there and, when a value is named,
+/// has it.
+fn registry_has(subkey: &str, value: Option<&str>) -> bool {
+    use ::windows::core::HSTRING;
+    use ::windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT, KEY_QUERY_VALUE};
+    let mut key = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, &HSTRING::from(subkey), None, KEY_QUERY_VALUE, &mut key) }.is_err() {
+        return false;
+    }
+    let found = match value {
+        None => true,
+        Some(name) => unsafe { RegQueryValueExW(key, &HSTRING::from(name), None, None, None, None) }.is_ok(),
+    };
+    let _ = unsafe { RegCloseKey(key) };
+    found
+}
+
+/// A text value of the registry, with the `%VARIABLES%` of an expandable one
+/// filled in. None when it is not there or is not text.
+fn registry_text(root: ::windows::Win32::System::Registry::HKEY, subkey: &str, name: &str) -> Option<String> {
+    use ::windows::core::HSTRING;
+    use ::windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    let (subkey, name) = (HSTRING::from(subkey), HSTRING::from(name));
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut bytes = 0u32;
+    unsafe { RegGetValueW(root, &subkey, &name, flags, None, None, Some(&mut bytes)) }.ok().ok()?;
+    let mut buffer = vec![0u16; (bytes as usize).div_ceil(2) + 1];
+    let mut bytes = (buffer.len() * 2) as u32;
+    unsafe { RegGetValueW(root, &subkey, &name, flags, None, Some(buffer.as_mut_ptr().cast()), Some(&mut bytes)) }.ok().ok()?;
+    let text = &buffer[..(bytes as usize / 2).min(buffer.len())];
+    Some(String::from_utf16_lossy(text).trim_end_matches('\0').to_string())
+}
+
+/// The folders of the PATH Windows would give a program started now — the
+/// user's, then the machine's — which can have more in it than the one Nook was
+/// started with: a program installed since is only in the first.
+fn registry_path_dirs() -> Vec<PathBuf> {
+    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let user = registry_text(HKEY_CURRENT_USER, "Environment", "Path");
+    let machine = registry_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path");
+    [user, machine].into_iter().flatten().flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).collect()
 }
 
 pub fn reveal_folder(path: &str) {
@@ -115,18 +171,31 @@ pub fn launch_claude_session(dir: &str) -> bool {
 /// Our own `where`: walks %PATH% against %PATHEXT%, no shell involved.
 /// Rust quotes arguments correctly for `.cmd`/`.bat` targets since 1.77, so
 /// spawning `code.cmd` directly is safe.
+///
+/// Only absolute folders, and not the Store's alias folder (`WindowsApps`),
+/// whose stubs of an editor only open the Store — but for Windows Terminal's
+/// `wt.exe` (platform::path_dir_for). When nothing is found, the PATH a new
+/// program would get is read again from the registry: the program may have
+/// been installed after Nook started, and Nook's own PATH is from then.
 pub fn find_on_path(stem: &str) -> Option<PathBuf> {
-    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-    let dirs = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&dirs) {
-        for ext in exts.split(';').filter(|e| !e.is_empty()) {
-            let candidate = dir.join(format!("{stem}{}", ext.to_lowercase()));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let ours: Vec<PathBuf> = std::env::var_os("PATH").map(|dirs| std::env::split_paths(&dirs).collect()).unwrap_or_default();
+    super::find_in(stem, ours, &exts, true, is_program).or_else(|| super::find_in(stem, registry_path_dirs(), &exts, true, is_program))
+}
+
+/// A file a program can be started from. An alias of the Store (`wt.exe`) is
+/// a reparse point the file system will not always describe: it is taken to be
+/// a file when it is there and is no folder.
+fn is_program(path: &std::path::Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file(),
+        Err(_) => std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir()),
     }
-    None
 }
 
 // ── Who we are ────────────────────────────────────────────────────────────────
@@ -787,6 +856,39 @@ mod tests {
         assert!(name.to_lowercase().ends_with(".exe") && !name.contains(['\\', '/']), "{name}");
         // No process has this pid: nothing is named.
         assert_eq!(image_name(u32::MAX - 3), None);
+    }
+
+    #[test]
+    fn a_link_nothing_is_registered_for_is_never_handed_to_windows() {
+        // Nothing is registered for these, so they would show the Store prompt: refused, nothing started.
+        assert!(!scheme_registered("nook-no-such-scheme-9f3a"));
+        assert!(!open_url("nook-no-such-scheme-9f3a://x"));
+        assert!(!open_url("not a link"));
+        assert!(!open_url(""));
+        // A name that is no scheme never reaches the registry.
+        assert!(!scheme_registered(r"..\x"));
+        // The registry says something of a kind every Windows has.
+        assert!(registry_has("http", Some("URL Protocol")));
+    }
+
+    #[test]
+    fn the_path_a_new_program_would_get_is_read_from_the_registry() {
+        let dirs = registry_path_dirs();
+        assert!(dirs.iter().any(|d| d.is_absolute()), "{dirs:?}");
+        // The machine's PATH has the system folder, with its %SystemRoot% filled in.
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap().join("System32");
+        let same = |d: &PathBuf| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.to_string_lossy().trim_end_matches('\\'));
+        assert!(dirs.iter().any(same), "{dirs:?}");
+        // Looked up as Nook does: a program Windows ships is found, and one nobody has is not.
+        assert!(find_on_path("notepad").is_some_and(|p| p.is_absolute()));
+        assert_eq!(find_on_path("nook-no-such-program-9f3a"), None);
+    }
+
+    #[test]
+    fn windows_terminal_is_found_where_the_store_puts_it() {
+        // Only on a machine that has it: its alias is a reparse point `is_file` may not describe.
+        let Some(found) = find_on_path("wt") else { return eprintln!("wt.exe: not on this machine") };
+        assert!(found.to_string_lossy().to_lowercase().ends_with("wt.exe"), "{found:?}");
     }
 
     #[test]

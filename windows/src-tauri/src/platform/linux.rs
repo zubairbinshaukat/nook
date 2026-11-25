@@ -127,8 +127,27 @@ pub fn no_console(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-pub fn open_url(url: &str) {
-    let _ = Command::new("xdg-open").arg(url).spawn();
+/// Hands a link to the desktop's handler for it. A web address always goes; any
+/// other kind only when a program is registered for it (`scheme_registered`).
+/// False when the link was refused for that, or did not start.
+pub fn open_url(url: &str) -> bool {
+    if !super::may_open(url, scheme_registered) {
+        return false;
+    }
+    Command::new("xdg-open").arg(url).spawn().is_ok()
+}
+
+/// Whether a program is registered for links of `scheme`: what
+/// `xdg-mime query default x-scheme-handler/<scheme>` names, if anything.
+pub fn scheme_registered(scheme: &str) -> bool {
+    // The scheme becomes part of an argument: only what a scheme is made of.
+    if super::scheme_of(&format!("{scheme}:")).is_none_or(|checked| checked != scheme) {
+        return false;
+    }
+    Command::new("xdg-mime")
+        .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .output()
+        .is_ok_and(|out| out.status.success() && super::handler_listed(&String::from_utf8_lossy(&out.stdout)))
 }
 
 pub fn reveal_folder(path: &str) {
@@ -141,16 +160,13 @@ pub fn launch_claude_session(_dir: &str) -> bool {
     false
 }
 
-/// Our own `which`: the first executable file named `stem` on $PATH.
+/// Our own `which`: the first executable file named `stem` on $PATH — in the
+/// absolute entries of it only, never the current folder.
 pub fn find_on_path(stem: &str) -> Option<PathBuf> {
     let dirs = std::env::var_os("PATH")?;
-    std::env::split_paths(&dirs)
-        .map(|dir| dir.join(stem))
-        .find(|p| {
-            std::fs::metadata(p)
-                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        })
+    super::find_in(stem, std::env::split_paths(&dirs), &[String::new()], false, |p| {
+        std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    })
 }
 
 // ── Going to a session's window ───────────────────────────────────────────────

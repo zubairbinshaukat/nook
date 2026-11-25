@@ -11,6 +11,8 @@ mod dock;
 mod fullscreen;
 mod hooks;
 mod island;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod links;
 mod log;
 mod media;
 mod metrics;
@@ -241,9 +243,15 @@ fn reposition(app: AppHandle, shared: State<Shared>) {
 const CLAUDE_APP_URL: &str = "claude://";
 
 /// Brings the Claude desktop app forward. The address is fixed here: nothing
-/// the interface sends is run.
-fn open_claude_app() {
-    platform::open_url(CLAUDE_APP_URL);
+/// the interface sends is run. False, with the reason in the log, when no
+/// program is registered for it — the app isn't installed — and nothing was
+/// opened: Windows would otherwise offer the Microsoft Store.
+fn open_claude_app() -> bool {
+    let opened = platform::open_url(CLAUDE_APP_URL);
+    if !opened {
+        log::line(links::CLAUDE_APP_MISSING);
+    }
+    opened
 }
 
 /// The island's ↗: goes to where a session runs — the editor's window for its
@@ -288,10 +296,7 @@ fn plan_window(plan: &Plan) -> Option<isize> {
 fn go_to(plan: &Plan) -> bool {
     match plan.target.kind {
         Kind::Unknown => false,
-        Kind::Claude => {
-            open_claude_app();
-            true
-        }
+        Kind::Claude => open_claude_app(),
         Kind::Terminal => plan_window(plan).is_some_and(platform::bring_forward),
         Kind::Vscode | Kind::Cursor => match plan_window(plan) {
             Some(window) => platform::bring_forward(window),
