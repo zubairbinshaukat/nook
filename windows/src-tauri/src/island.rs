@@ -469,7 +469,7 @@ pub fn watch_scale(app: &AppHandle) {
 }
 
 /// Places the window again where the settings say it goes.
-fn place_again(app: &AppHandle) {
+pub(crate) fn place_again(app: &AppHandle) {
     let Some(shared) = app.try_state::<crate::Shared>() else { return };
     let (pref, dock) = {
         let settings = shared.settings.lock().unwrap();

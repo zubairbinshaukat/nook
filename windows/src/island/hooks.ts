@@ -1187,6 +1187,8 @@ export function handleHook(island: Island, payload: HookPayload) {
       // waits for a decision nobody can give. With subagents two can ask at
       // once: the second waits behind the first, and gets the card next.
       const held = session.approval ?? session.question;
+      // Told twice — Rust tells a page again of the requests it had when it was loaded anew — it is one request.
+      if (requestId && requestsOf(session).some((request) => request.requestId === requestId)) break;
       const behind = held != null && held.requestId !== requestId;
       // A line with no room left goes back to the terminal, as a second request always used to.
       if (behind && session.queued.length >= MAX_QUEUED) {

@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -63,10 +63,34 @@ pub enum Reply {
 
 /// Permission requests the island has been told about — Claude Code's, Codex's
 /// and Cursor's alike: their relays all wait on the same pipe, whoever's they are.
+///
+/// The second map keeps what each card was told (the event, as the page got it): a
+/// page that is loaded again — its process died, transparency.rs — is told it
+/// again (`replay_pending`), so that a request nobody has answered can still be.
 #[derive(Default)]
-pub struct Pending(pub Mutex<HashMap<String, mpsc::Sender<Reply>>>);
+pub struct Pending(pub Mutex<HashMap<String, mpsc::Sender<Reply>>>, Mutex<HashMap<String, Value>>);
 
 impl Pending {
+    /// Keeps what a request's card was told.
+    fn keep(&self, request_id: &str, payload: &Value) {
+        self.1.lock().unwrap().insert(request_id.to_string(), payload.clone());
+    }
+
+    /// The request is over, however it ended.
+    fn forget(&self, request_id: &str) {
+        self.1.lock().unwrap().remove(request_id);
+    }
+
+    /// What the cards of the requests still waiting were told, the oldest request first.
+    pub fn replay(&self) -> Vec<Value> {
+        let waiting = self.0.lock().unwrap();
+        let kept = self.1.lock().unwrap();
+        let mut ids: Vec<&String> = kept.keys().filter(|id| waiting.contains_key(*id)).collect();
+        // Ids are `<pid>-<count>`: the count goes up with each request.
+        ids.sort_by_key(|id| id.rsplit('-').next().and_then(|count| count.parse::<u64>().ok()).unwrap_or(0));
+        ids.into_iter().filter_map(|id| kept.get(id).cloned()).collect()
+    }
+
     /// Says to every request still waiting that nobody will answer it, and
     /// forgets them: each relay then exits at once and its agent asks in its own
     /// terminal, exactly as if Nook were closed. Never an allow — a request that
@@ -429,11 +453,13 @@ async fn handle(app: AppHandle, mut pipe: impl Relay) {
     }
     payload["request_id"] = json!(id);
     log::line(format!("hook PermissionRequest id={id}"));
+    app.state::<Pending>().keep(&id, &payload);
     let _ = app.emit_to(WINDOW_LABEL, "hook", payload);
 
     let mut card = Card { app: app.clone(), up: false };
     let decision = wait_for_decision(&id, &mut rx, || card.raise()).await;
     app.state::<Pending>().0.lock().unwrap().remove(&id);
+    app.state::<Pending>().forget(&id);
     // Over, however it ended: an island that came up for it may go.
     drop(card);
 
@@ -493,18 +519,24 @@ async fn wait_for_decision(id: &str, rx: &mut mpsc::Receiver<Reply>, on_ack: imp
         }
     }
 
-    match tokio::time::timeout(DECISION_TIMEOUT, rx.recv()).await {
-        Ok(Some(Reply::Decision(d))) => {
-            log::line(format!("hook id={id} answered {}", word(&d)));
-            Some(d)
-        }
-        Ok(Some(Reply::Decline)) => {
-            log::line(format!("hook id={id} released without a decision"));
-            None
-        }
-        _ => {
-            log::line(format!("hook id={id} timed out — terminal takes over"));
-            None
+    let until = tokio::time::Instant::now() + DECISION_TIMEOUT;
+    loop {
+        match tokio::time::timeout_at(until, rx.recv()).await {
+            Ok(Some(Reply::Decision(d))) => {
+                log::line(format!("hook id={id} answered {}", word(&d)));
+                return Some(d);
+            }
+            Ok(Some(Reply::Decline)) => {
+                log::line(format!("hook id={id} released without a decision"));
+                return None;
+            }
+            // The card is shown again — the island's page was loaded anew (`replay_pending`) — and says so:
+            // the wait goes on, with what is left of its time.
+            Ok(Some(Reply::Ack)) => continue,
+            _ => {
+                log::line(format!("hook id={id} timed out — terminal takes over"));
+                return None;
+            }
         }
     }
 }
@@ -526,6 +558,23 @@ fn send(app: &AppHandle, request_id: &str, reply: Reply, keep: bool) {
         }
         None => log::line(format!("reply for id={request_id} — no pending request")),
     }
+}
+
+/// The island's page has started, or started again after it was loaded anew
+/// (transparency.rs): the cards of the requests nobody has answered are shown on
+/// it again, each as the event it first was. A page that has none to show gets
+/// nothing, which is every start but the one after a page died. The page
+/// acknowledges each as it does a new one; the relay's wait goes on.
+#[tauri::command]
+pub fn replay_pending(app: AppHandle, pending: State<Pending>) -> usize {
+    let cards = pending.replay();
+    for card in &cards {
+        let _ = app.emit_to(WINDOW_LABEL, "hook", card.clone());
+    }
+    if !cards.is_empty() {
+        log::line(format!("island page started again: {} waiting request(s) shown on it again", cards.len()));
+    }
+    cards.len()
 }
 
 /// The island has the card on screen; the long wait may begin.
@@ -630,6 +679,51 @@ mod tests {
         }
         assert_eq!(said, 4);
         assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn a_page_loaded_again_is_told_of_the_requests_still_waiting_oldest_first_and_of_no_other() {
+        let pending = Pending::default();
+        let card = |id: &str| json!({ "hook_event_name": "PermissionRequest", "session_id": "s", "request_id": id });
+        let _waiting: Vec<_> = ["10-2", "10-10", "10-1"].iter().map(|id| wait(&pending, id)).collect();
+        for id in ["10-2", "10-10", "10-1", "10-5"] {
+            pending.keep(id, &card(id));
+        }
+        // 10-5 was answered (its sender is gone) and not yet forgotten: it is not told again. The count goes up, as a number.
+        let told: Vec<String> = pending.replay().iter().map(|card| card["request_id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(told, ["10-1", "10-2", "10-10"]);
+        // Over, however it ended: forgotten.
+        pending.forget("10-2");
+        assert_eq!(pending.replay().len(), 2);
+        // Nothing waiting, nothing to tell — and what is kept for no one is not told.
+        pending.0.lock().unwrap().clear();
+        assert!(pending.replay().is_empty());
+        // The card is what was first sent: its own words, nothing added.
+        pending.keep("10-1", &card("10-1"));
+        let _again = wait(&pending, "10-1");
+        assert_eq!(pending.replay(), vec![card("10-1")]);
+    }
+
+    #[test]
+    fn the_card_shown_again_acknowledges_and_the_wait_for_a_click_goes_on() {
+        let (tx, mut rx) = mpsc::channel::<Reply>(4);
+        // The first card's ack, the page loaded anew and its ack of the same request, then the click.
+        tx.try_send(Reply::Ack).unwrap();
+        tx.try_send(Reply::Ack).unwrap();
+        tx.try_send(Reply::Decision("allow".into())).unwrap();
+        let mut up = 0;
+        assert_eq!(block_on(wait_for_decision("10-1", &mut rx, || up += 1)), Some("allow".to_string()));
+        assert_eq!(up, 1);
+        // A second ack is no end of the wait: only a decline, or nobody left, is.
+        let (tx, mut rx) = mpsc::channel::<Reply>(4);
+        tx.try_send(Reply::Ack).unwrap();
+        tx.try_send(Reply::Ack).unwrap();
+        tx.try_send(Reply::Decline).unwrap();
+        assert_eq!(block_on(wait_for_decision("10-2", &mut rx, || {})), None);
+        let (tx, mut rx) = mpsc::channel::<Reply>(4);
+        tx.try_send(Reply::Ack).unwrap();
+        drop(tx);
+        assert_eq!(block_on(wait_for_decision("10-3", &mut rx, || {})), None);
     }
 
     /// Runs a future to its end on a runtime of its own, with timers.

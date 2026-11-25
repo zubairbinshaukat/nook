@@ -158,6 +158,9 @@ async function main() {
   });
 
   registerHookHandlers(island);
+  // A page loaded anew (its process died, src-tauri/src/transparency.rs) is told again of the requests nobody has
+  // answered; a first start has none. After the handlers: the cards come as the events they were.
+  void ask("replay_pending");
   // Switched on in the last run, the list is there at launch: it is sent the rows at once.
   agentsFeed.poke();
 

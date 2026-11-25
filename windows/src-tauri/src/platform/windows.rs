@@ -461,6 +461,193 @@ pub fn place_window(win: &WebviewWindow, _dock: crate::dock::Dock, _collapsed: b
     unsafe { SetWindowPos(hwnd, None, pos.0, pos.1, w, h, SWP_NOZORDER | SWP_NOACTIVATE) }.map_err(|e| e.to_string())
 }
 
+// ── Staying transparent ───────────────────────────────────────────────────────
+//
+// What transparency.rs asks of Windows: to be told when the desktop's composition
+// may have been reset, to make a window transparent again, and to be told that a
+// WebView2 process died.
+
+pub use self::transparent::{nudge_webview, restore_transparency, watch_failures, watch_wakes};
+
+mod transparent {
+    use std::sync::OnceLock;
+
+    use tauri::WebviewWindow;
+
+    use ::windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use ::windows::Win32::Graphics::Dwm::{DwmEnableBlurBehindWindow, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND};
+    use ::windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW};
+    use ::windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+    use ::windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+    use ::windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED,
+        WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    };
+
+    use super::hwnd_of;
+    use crate::transparency::{Failure, Wake};
+
+    /// Who is told, and the mark of our subclass on a window ("Nook").
+    static WAKE: OnceLock<Wake> = OnceLock::new();
+    const SUBCLASS_ID: usize = 0x4e6f_6f6b;
+
+    /// What a message says of the desktop, if anything: why the windows may need to
+    /// be made transparent again. `display` reads the display's power state out of
+    /// a power-setting message (0 off, 1 on, 2 dimmed), asked only when it is one.
+    pub fn wake_of(msg: u32, wparam: usize, display: impl FnOnce() -> Option<u32>) -> Option<&'static str> {
+        match msg {
+            WM_DWMCOMPOSITIONCHANGED => Some("the desktop's composition changed"),
+            WM_DISPLAYCHANGE => Some("the display changed"),
+            WM_WTSSESSION_CHANGE => match wparam as u32 {
+                WTS_SESSION_UNLOCK => Some("the session was unlocked"),
+                WTS_SESSION_LOGON | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some("the session was connected"),
+                _ => None,
+            },
+            WM_POWERBROADCAST => match wparam as u32 {
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Some("the PC resumed"),
+                PBT_POWERSETTINGCHANGE => (display() == Some(1)).then_some("the display came on"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The display's power state a power-setting message carries.
+    unsafe fn display_state(lparam: LPARAM) -> Option<u32> {
+        let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref() }?;
+        if setting.PowerSetting != GUID_CONSOLE_DISPLAY_STATE || setting.DataLength < 4 {
+            return None;
+        }
+        Some(unsafe { std::ptr::read_unaligned(setting.Data.as_ptr().cast::<u32>()) })
+    }
+
+    /// Makes a window transparent, as tao does when it makes one: DWM is asked to blur
+    /// what is behind an empty region of it, which leaves the window with per-pixel
+    /// alpha. DWM forgets it when its composition is reset (a long lock, the display's
+    /// power, the graphics driver) — tao has a FIXME for it — and the window is then
+    /// opaque black wherever the page is clear. Asked again, it is transparent again.
+    unsafe fn blur_behind(hwnd: HWND) -> ::windows::core::Result<()> {
+        let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+        let blur = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: true.into(), hRgnBlur: region, fTransitionOnMaximized: false.into() };
+        let done = unsafe { DwmEnableBlurBehindWindow(hwnd, &blur) };
+        let _ = unsafe { DeleteObject(region.into()) };
+        done
+    }
+
+    unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        if msg == WM_NCDESTROY {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(wake_proc), SUBCLASS_ID) };
+        } else if let Some(why) = wake_of(msg, wparam.0, || unsafe { display_state(lparam) }) {
+            // Said at once, on the window's own thread: the cheapest of the fixes.
+            if msg == WM_DWMCOMPOSITIONCHANGED {
+                let _ = unsafe { blur_behind(hwnd) };
+            }
+            if let Some(wake) = WAKE.get() {
+                wake(why);
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Has `wake` called, from the window's own thread, when the desktop may have
+    /// reset what makes it transparent: DWM's composition, the session unlocked, the
+    /// PC resumed, the display on or changed. With `register`, this window is also the
+    /// one the system tells of the session and of the display's power. On the thread
+    /// that made the window, once for each; false when it could not be hooked.
+    pub fn watch_wakes(win: &WebviewWindow, register: bool, wake: Wake) -> bool {
+        let Some(hwnd) = hwnd_of(win) else { return false };
+        let _ = WAKE.set(wake);
+        if !unsafe { SetWindowSubclass(hwnd, Some(wake_proc), SUBCLASS_ID, 0) }.as_bool() {
+            return false;
+        }
+        if register {
+            // Both are best effort: without them the composition message and the resume ones still come.
+            let _ = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
+            let _ = unsafe { RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) };
+        }
+        true
+    }
+
+    /// Makes the window transparent again, and paints it. Any thread.
+    pub fn restore_transparency(win: &WebviewWindow) -> Result<(), String> {
+        let hwnd = hwnd_of(win).ok_or("the window has no handle")?;
+        unsafe { blur_behind(hwnd) }.map_err(|e| e.to_string())?;
+        // Asked to paint all of it, children included: the webview's own window is one.
+        let _ = unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW) };
+        Ok(())
+    }
+
+    /// Takes the webview off the screen or puts it back — the way to make WebView2
+    /// draw again after its graphics were reset. On the window's own thread, queued.
+    pub fn nudge_webview(win: &WebviewWindow, visible: bool) -> Result<(), String> {
+        win.with_webview(move |webview| {
+            let controller = webview.controller();
+            let _ = unsafe { controller.SetIsVisible(visible) };
+            if visible {
+                let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Has `report` called when a process of the window's WebView2 dies: the GPU's,
+    /// the page's, the browser's.
+    pub fn watch_failures(win: &WebviewWindow, report: impl Fn(Failure) + Send + Sync + 'static) -> Result<(), String> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND;
+        use webview2_com::ProcessFailedEventHandler;
+        win.with_webview(move |webview| {
+            let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else { return };
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    if unsafe { args.ProcessFailedKind(&mut kind) }.is_ok() {
+                        report(Failure::from_kind(kind.0));
+                    }
+                }
+                Ok(())
+            }));
+            // Kept for as long as the webview lives: never removed.
+            let mut token = 0i64;
+            let _ = unsafe { core.add_ProcessFailed(&handler, &mut token) };
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn what_the_desktop_says_that_asks_for_a_new_start() {
+            let off = || -> Option<u32> { panic!("the display's state is read for a power-setting message only") };
+            assert_eq!(wake_of(WM_DWMCOMPOSITIONCHANGED, 0, off), Some("the desktop's composition changed"));
+            assert_eq!(wake_of(WM_DISPLAYCHANGE, 32, off), Some("the display changed"));
+            assert_eq!(wake_of(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, off), Some("the session was unlocked"));
+            for connected in [WTS_SESSION_LOGON, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT] {
+                assert_eq!(wake_of(WM_WTSSESSION_CHANGE, connected as usize, off), Some("the session was connected"));
+            }
+            // Locking, disconnecting, a remote session's end: the desktop is going away, not coming back.
+            for other in [7usize, 2, 4, 6, 9] {
+                assert_eq!(wake_of(WM_WTSSESSION_CHANGE, other, off), None, "{other}");
+            }
+            assert_eq!(wake_of(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize, off), Some("the PC resumed"));
+            assert_eq!(wake_of(WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, off), Some("the PC resumed"));
+            // Going to sleep is not waking up.
+            assert_eq!(wake_of(WM_POWERBROADCAST, 4, off), None);
+            // The display's power: only "on" is news (0 off, 2 dimmed).
+            let state = |value: Option<u32>| wake_of(WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE as usize, move || value);
+            assert_eq!(state(Some(1)), Some("the display came on"));
+            assert_eq!((state(Some(0)), state(Some(2)), state(None)), (None, None, None));
+            // Anything else a window is sent.
+            for msg in [0x000F, 0x0200, 0x0014, 0x0005] {
+                assert_eq!(wake_of(msg, 0, off), None);
+            }
+        }
+    }
+}
+
 // ── On every virtual desktop ──────────────────────────────────────────────────
 //
 // tao's `set_visible_on_all_workspaces` does nothing on Windows, and Windows

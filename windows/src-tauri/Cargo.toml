@@ -57,7 +57,16 @@ windows = { version = "0.61", features = [
   # IMMDevice::Activate takes a PROPVARIANT.
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
+  # Keeping the transparent windows transparent (transparency.rs): the desktop's
+  # blur-behind setting that tao makes them with, the session lock and unlock, and
+  # the display's power state.
+  "Win32_Graphics_Dwm",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_SystemServices",
 ] }
+# The WebView2 bindings Tauri itself is built on (already in the tree, same version),
+# for the one thing Tauri has no call for: being told that a WebView2 process died.
+webview2-com = "0.39"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

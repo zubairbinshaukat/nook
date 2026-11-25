@@ -32,6 +32,9 @@ mod statusline;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod t3code;
 mod target;
+// Windows only in what it does: Linux has no DWM to lose.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod transparency;
 mod tray;
 mod update;
 mod usage;
@@ -887,6 +890,7 @@ pub fn run() {
             reply_format_preview,
             reply_format_apply,
             approval_decision,
+            pipe::replay_pending,
             approval_ack,
             approval_decline,
             approval_answer,
@@ -958,6 +962,8 @@ pub fn run() {
             log::line(format!("--- Nook {} started ---", env!("CARGO_PKG_VERSION")));
             hooks::ensure_hook_exe(&handle);
             pipe::start(handle.clone());
+            // After both transparent windows exist: it watches them.
+            transparency::start(&handle);
             shortcut::start(&handle, &loaded);
             agents::start(&handle);
             update::start(&handle);
