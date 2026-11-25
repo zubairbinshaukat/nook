@@ -446,6 +446,21 @@ pub fn show_inactive(win: &WebviewWindow) {
 /// There is no compositor to anchor to: the window is placed by position alone (dock.rs).
 pub fn set_dock(_win: &WebviewWindow, _dock: crate::dock::Dock) {}
 
+/// Puts the window at `pos` with `size`, physical pixels, in ONE system call: a
+/// move and a resize asked for one after the other are two steps, and Windows
+/// handles a change of display scale between them (a window dropped on another
+/// display, or created before its position was set) — the second step then
+/// starts from where the first one left it. In one call the window goes from
+/// where it was to where it must be, and nothing is in between. Not activated,
+/// not raised. The dock and the collapse are for Linux, which sizes and moves in
+/// an order that keeps the window on its display (island.rs `size_before_move`).
+pub fn place_window(win: &WebviewWindow, _dock: crate::dock::Dock, _collapsed: bool, pos: (i32, i32), size: (u32, u32)) -> Result<(), String> {
+    use ::windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let hwnd = hwnd_of(win).ok_or("the window has no handle")?;
+    let (w, h) = (i32::try_from(size.0).map_err(|e| e.to_string())?, i32::try_from(size.1).map_err(|e| e.to_string())?);
+    unsafe { SetWindowPos(hwnd, None, pos.0, pos.1, w, h, SWP_NOZORDER | SWP_NOACTIVATE) }.map_err(|e| e.to_string())
+}
+
 // ── On every virtual desktop ──────────────────────────────────────────────────
 //
 // tao's `set_visible_on_all_workspaces` does nothing on Windows, and Windows

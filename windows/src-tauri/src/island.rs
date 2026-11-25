@@ -305,43 +305,186 @@ pub fn apply_geometry(app: &AppHandle, pref: &str, dock: Dock, collapsed: bool) 
 
     // The compositor's own anchor, where there is one (Linux layer-shell).
     platform::set_dock(&win, dock);
-    // GTK never sizes a non-resizable window below its natural size (200 px
-    // here), so on Linux the 6 px wake strip would stay a 200 px block. tao
-    // re-applies the config's `resizable: false` after the first configure, so
-    // this is asked every time, just before the resize. Undecorated, the window
-    // still offers the user nothing to resize it by. (Found by @YossiYad, #44.)
-    #[cfg(target_os = "linux")]
-    let _ = win.set_resizable(true);
-    // A window resized keeps its top-left corner. At the top that corner is
-    // where it stays, as it always did. Elsewhere the window is kept on its
-    // display at every step: shrunk first when it gets smaller (then moved),
-    // moved first when it grows (then grown) — whatever made it change: the
-    // strip and the panel, a work area that moved, a new scale. Grown first at
-    // the bottom, or moved first while still large, it would hang off the
-    // display for a frame, onto one beside it. Not known how large it is now:
-    // as it always was, shrunk first only when it collapses.
-    let size = PhysicalSize::new(pw, ph);
-    let at = PhysicalPosition::new(x, y);
-    let first = match win.outer_size() {
-        Ok(now) => size_before_move(dock, (now.width, now.height), (pw, ph)),
-        Err(_) => (dock == Dock::Top || collapsed).then_some((pw, ph)),
-    };
-    if let Some((w, h)) = first {
-        let _ = win.set_size(PhysicalSize::new(w, h));
+
+    // Moved and sized in one go (Windows: one SetWindowPos; Linux: the order that
+    // keeps the window on its display, platform::linux `place_window`). Then looked
+    // at: a display scale that changed on the way — the window dropped on a
+    // display of another scale, or made before it was placed — can leave it
+    // somewhere else, and an island drawn at the top of a window that sits in the
+    // middle of the display is an island in the middle. Off by more than a pixel,
+    // it is put again, once. Only Windows: a Wayland compositor decides where a
+    // window is, and says nothing true about it.
+    let busy = Placing::begin();
+    let mut moved = platform::place_window(&win, dock, collapsed, (x, y), (pw, ph));
+    if let Err(why) = &moved {
+        crate::log::line(format!("island: placing the window failed: {why}"));
     }
-    let _ = win.set_position(at);
-    // Grown to its size, and — moving across displays can rescale the window —
-    // the physical size re-asserted.
-    let _ = win.set_size(size);
+    let mut got = read_back(&win);
+    let mut corrected = false;
+    if cfg!(windows) && got.is_some_and(|(pos, size)| off_target((x, y), (pw, ph), pos, size)) {
+        corrected = true;
+        moved = platform::place_window(&win, dock, collapsed, (x, y), (pw, ph));
+        if let Err(why) = &moved {
+            crate::log::line(format!("island: placing the window again failed: {why}"));
+        }
+        got = read_back(&win);
+    }
+    drop(busy);
     let _ = win.set_always_on_top(true);
+
+    // What was asked and what there is, in the log: the 125 % screen's owner can read where the window went.
+    let seen = Seen {
+        dock,
+        collapsed,
+        monitor,
+        work: rect_of(&work.position, &work.size),
+        monitor_scale: scale,
+        window_scale: win.scale_factor().ok(),
+        want: ((x, y), (pw, ph)),
+        got,
+        corrected,
+    };
+    crate::log::line(seen.describe("placed"));
+    let generation = PLACED.fetch_add(1, Ordering::Relaxed) + 1;
+    check_later(app.clone(), generation, seen);
+}
+
+/// The window's outer position and size as the system has them now.
+fn read_back(win: &WebviewWindow) -> Option<((i32, i32), (u32, u32))> {
+    let (position, size) = (win.outer_position().ok()?, win.outer_size().ok()?);
+    Some(((position.x, position.y), (size.width, size.height)))
+}
+
+/// A window is where it was put when it is within this many pixels of it.
+const PLACE_TOLERANCE: i64 = 1;
+
+/// Whether a window is somewhere else than it was put: its position or its
+/// size off by more than a pixel.
+fn off_target(want_pos: (i32, i32), want_size: (u32, u32), pos: (i32, i32), size: (u32, u32)) -> bool {
+    let off = |want: i64, got: i64| (want - got).abs() > PLACE_TOLERANCE;
+    off(want_pos.0.into(), pos.0.into()) || off(want_pos.1.into(), pos.1.into()) || off(want_size.0.into(), size.0.into()) || off(want_size.1.into(), size.1.into())
+}
+
+/// A placement is being made: a change of scale it causes is its own, and is
+/// looked at when it is over (`read_back`), not placed again from inside it.
+static PLACING: AtomicBool = AtomicBool::new(false);
+/// How many placements there have been: the one a delayed look is for is the last, or it says nothing.
+static PLACED: AtomicU64 = AtomicU64::new(0);
+
+struct Placing;
+
+impl Placing {
+    fn begin() -> Self {
+        PLACING.store(true, Ordering::SeqCst);
+        Placing
+    }
+}
+
+impl Drop for Placing {
+    fn drop(&mut self) {
+        PLACING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What a placement asked for and found, for the log.
+#[derive(Clone)]
+struct Seen {
+    dock: Dock,
+    collapsed: bool,
+    monitor: Rect,
+    work: Rect,
+    monitor_scale: f64,
+    /// The scale the window itself reports; None when it will not say.
+    window_scale: Option<f64>,
+    want: ((i32, i32), (u32, u32)),
+    /// Where the window is, if it could be asked.
+    got: Option<((i32, i32), (u32, u32))>,
+    corrected: bool,
+}
+
+impl Seen {
+    /// One line: where the island's window was put and where it is, after `when`. `OFF` when they differ.
+    fn describe(&self, when: &str) -> String {
+        let at = |pos: (i32, i32), size: (u32, u32)| format!("({},{}) {}x{}", pos.0, pos.1, size.0, size.1);
+        let rect = |r: Rect| format!("({},{}) {}x{}", r.x, r.y, r.w, r.h);
+        let scale = |s: Option<f64>| s.map_or("?".to_string(), |s| format!("{s}"));
+        let (found, verdict) = match self.got {
+            Some((pos, size)) => (at(pos, size), if off_target(self.want.0, self.want.1, pos, size) { "OFF" } else { "ok" }),
+            None => ("not asked".to_string(), "unknown"),
+        };
+        format!(
+            "island {when}: dock={} {} scale monitor={} window={} screen={} work={} want={} got={found} {verdict}{}",
+            self.dock.as_str(),
+            if self.collapsed { "strip" } else { "panel" },
+            scale(Some(self.monitor_scale)),
+            scale(self.window_scale),
+            rect(self.monitor),
+            rect(self.work),
+            at(self.want.0, self.want.1),
+            if self.corrected { " (put again)" } else { "" },
+        )
+    }
+}
+
+/// Half a second after a placement the log says where the window is: what a late
+/// step of Windows' own handling of the scale would have done to it shows here.
+/// Nothing is moved by it.
+fn check_later(app: AppHandle, generation: u64, mut seen: Seen) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        // A newer placement has its own line.
+        if PLACED.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        let Some(win) = window(&app) else { return };
+        seen.got = read_back(&win);
+        seen.window_scale = win.scale_factor().ok();
+        seen.corrected = false;
+        crate::log::line(seen.describe("500 ms later"));
+    });
+}
+
+/// The window is placed again when its display's scale changes under it — the
+/// user sets another one in Windows, or the island's display is swapped for one
+/// of another — and not only when the screen key polled twice a second says so.
+/// A change a placement of ours causes is not placed again from inside it.
+pub fn watch_scale(app: &AppHandle) {
+    let Some(win) = window(app) else { return };
+    let app = app.clone();
+    win.on_window_event(move |event| {
+        let tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } = event else { return };
+        if PLACING.load(Ordering::SeqCst) {
+            crate::log::line(format!("island: scale changed to {scale_factor} during a placement — looked at when it is done"));
+            return;
+        }
+        crate::log::line(format!("island: scale changed to {scale_factor} — placing it again"));
+        // Windows is still setting the window up for the new scale as this arrives: after it is done.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let again = app.clone();
+            let _ = app.run_on_main_thread(move || place_again(&again));
+        });
+    });
+}
+
+/// Places the window again where the settings say it goes.
+fn place_again(app: &AppHandle) {
+    let Some(shared) = app.try_state::<crate::Shared>() else { return };
+    let (pref, dock) = {
+        let settings = shared.settings.lock().unwrap();
+        (settings.screen.clone(), settings.dock())
+    };
+    apply_geometry(app, &pref, dock, shared.gate.collapsed.load(Ordering::Relaxed));
 }
 
 /// The size the window takes before it is moved, if any: what of it shrinks,
 /// so that no step leaves it larger than both where it was and where it goes.
 /// At the top it is sized first, as it always was. Only growing: moved first,
 /// then grown. Narrower but taller (or the other way): shrunk where it shrinks,
-/// moved, then grown where it grows.
-fn size_before_move(dock: Dock, now: (u32, u32), next: (u32, u32)) -> Option<(u32, u32)> {
+/// moved, then grown where it grows. (Linux; Windows moves and sizes in one call.)
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn size_before_move(dock: Dock, now: (u32, u32), next: (u32, u32)) -> Option<(u32, u32)> {
     if dock == Dock::Top {
         return Some(next);
     }
@@ -554,6 +697,50 @@ mod tests {
         }
         assert_eq!(size_before_move(Dock::Top, strip, panel), Some(panel));
         assert_eq!(size_before_move(Dock::Top, panel, strip), Some(strip));
+    }
+
+    /// A window is where it was put when it is within a pixel; more, and it is put again.
+    #[test]
+    fn a_window_more_than_a_pixel_from_where_it_was_put_is_put_again() {
+        let (pos, size) = ((570, 0), (1420u32, 818u32));
+        assert!(!off_target(pos, size, pos, size));
+        assert!(!off_target(pos, size, (571, -1), (1421, 817)));
+        // The top dock's very fault: the window in the middle of the display, not at its top edge.
+        assert!(off_target(pos, size, (570, 262), size));
+        assert!(off_target(pos, size, (310, 0), size));
+        assert!(off_target(pos, size, pos, (1420, 6)));
+        assert!(off_target(pos, size, (572, 0), size));
+        assert!(off_target(pos, size, pos, (1418, 818)));
+        // Far from anywhere, and the extremes: no overflow.
+        assert!(off_target((i32::MIN, i32::MAX), (0, u32::MAX), (i32::MAX, i32::MIN), (u32::MAX, 0)));
+    }
+
+    #[test]
+    fn the_log_says_what_was_asked_and_what_there_is() {
+        let seen = Seen {
+            dock: Dock::Top,
+            collapsed: false,
+            monitor: Rect { x: 0, y: 0, w: 2560, h: 1440 },
+            work: Rect { x: 0, y: 0, w: 2560, h: 1392 },
+            monitor_scale: 1.25,
+            window_scale: Some(1.25),
+            want: ((570, 0), (1420, 818)),
+            got: Some(((570, 0), (1420, 818))),
+            corrected: false,
+        };
+        assert_eq!(
+            seen.describe("placed"),
+            "island placed: dock=top panel scale monitor=1.25 window=1.25 screen=(0,0) 2560x1440 work=(0,0) 2560x1392 want=(570,0) 1420x818 got=(570,0) 1420x818 ok"
+        );
+        // In the middle of the display: said so, and that it was put again.
+        let off = Seen { got: Some(((570, 311), (1420, 818))), corrected: true, collapsed: true, window_scale: Some(1.0), ..seen.clone() };
+        let line = off.describe("500 ms later");
+        assert!(line.starts_with("island 500 ms later: dock=top strip scale monitor=1.25 window=1"), "{line}");
+        assert!(line.contains("got=(570,311) 1420x818 OFF (put again)"), "{line}");
+        // A window that could not be asked, or will not say its scale.
+        let blind = Seen { got: None, window_scale: None, ..seen };
+        let line = blind.describe("placed");
+        assert!(line.contains("window=? ") && line.contains("got=not asked unknown"), "{line}");
     }
 
     /// A hidden window keeps the gate shut, whatever the island wishes, and

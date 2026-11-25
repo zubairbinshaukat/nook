@@ -386,6 +386,33 @@ pub fn set_dock(win: &WebviewWindow, dock: Dock) {
     }
 }
 
+/// Sizes and places the window, as the island always was here: a window resized
+/// keeps its top-left corner, so it is shrunk first when it gets smaller, moved,
+/// then grown (island.rs `size_before_move`). With layer-shell the compositor has
+/// the last word on where it goes. The error is the move's.
+pub fn place_window(win: &WebviewWindow, dock: Dock, collapsed: bool, pos: (i32, i32), size: (u32, u32)) -> Result<(), String> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    // GTK never sizes a non-resizable window below its natural size (200 px
+    // here), so on Linux the 6 px wake strip would stay a 200 px block. tao
+    // re-applies the config's `resizable: false` after the first configure, so
+    // this is asked every time, just before the resize. Undecorated, the window
+    // still offers the user nothing to resize it by. (Found by @YossiYad, #44.)
+    let _ = win.set_resizable(true);
+    // Not known how large it is now: as it always was, shrunk first only when it collapses.
+    let first = match win.outer_size() {
+        Ok(now) => crate::island::size_before_move(dock, (now.width, now.height), size),
+        Err(_) => (dock == Dock::Top || collapsed).then_some(size),
+    };
+    if let Some((w, h)) = first {
+        let _ = win.set_size(PhysicalSize::new(w, h));
+    }
+    let moved = win.set_position(PhysicalPosition::new(pos.0, pos.1)).map_err(|e| e.to_string());
+    // Grown to its size, and — moving across displays can rescale the window —
+    // the physical size re-asserted.
+    let _ = win.set_size(PhysicalSize::new(size.0, size.1));
+    moved
+}
+
 /// Temporarily allow keyboard focus so the island can take the keyboard: a text
 /// field to type in, Escape in the large panel, the arrows in the sidebar.
 /// Giving it up needs nothing more here: a surface that no longer takes the

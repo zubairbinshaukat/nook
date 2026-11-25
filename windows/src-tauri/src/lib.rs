@@ -913,6 +913,7 @@ pub fn run() {
 
             if let Some(win) = island::window(&handle) {
                 platform::make_non_activating(&win);
+                island::watch_scale(&handle);
                 island::apply_geometry(&handle, &loaded.screen, loaded.dock(), false);
                 let _ = win.show();
             }

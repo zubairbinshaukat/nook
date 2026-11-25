@@ -314,6 +314,98 @@ mod tests {
         assert_eq!(p.pos, (570, 1380 - 818));
     }
 
+    /// The scales from 100 % to 300 %, a quarter at a time.
+    fn scales() -> impl Iterator<Item = f64> {
+        (0..=8).map(|step| 1.0 + step as f64 * 0.25)
+    }
+
+    /// Where the taskbar can be, as the work area it leaves: none, then each edge, 48 logical px thick.
+    fn work_areas(monitor: Rect, scale: f64) -> Vec<Rect> {
+        let bar = (48.0 * scale).round() as u32;
+        vec![
+            monitor,
+            Rect { h: monitor.h - bar, ..monitor },
+            Rect { y: monitor.y + bar as i32, h: monitor.h - bar, ..monitor },
+            Rect { x: monitor.x + bar as i32, w: monitor.w - bar, ..monitor },
+            Rect { w: monitor.w - bar, ..monitor },
+        ]
+    }
+
+    #[test]
+    fn at_every_scale_and_origin_the_top_island_hangs_from_its_displays_top_edge_inside_it() {
+        // Displays of 800 × 600 up to 2560 × 1440 logical px, wherever they sit on the desktop: the primary,
+        // beside it, above it, and further out in every direction, so their coordinates are negative too.
+        let origins = [(0, 0), (-1920, 0), (0, -1080), (-3840, -200), (2560, 0), (-2560, -1440), (1920, -700), (-1, -1)];
+        for scale in scales() {
+            for (lw, lh) in [(800.0, 600.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+                for (ox, oy) in origins {
+                    let monitor = rect(ox, oy, (lw * scale).round() as u32, (lh * scale).round() as u32);
+                    for work in work_areas(monitor, scale) {
+                        for collapsed in [false, true] {
+                            let what = format!("{monitor:?} {work:?} {scale} {collapsed}");
+                            let p = place(Dock::Top, monitor, work, scale, collapsed);
+                            let (w, h) = (p.size.0 as i32, p.size.1 as i32);
+                            // The window's top edge is the display's, whatever the taskbar, whatever the scale.
+                            assert_eq!(p.pos.1, monitor.y, "top edge {what}");
+                            // Centred on the display, to a pixel.
+                            assert!((p.pos.0 + w / 2 - (monitor.x + monitor.w as i32 / 2)).abs() <= 1, "centred {what}");
+                            // Wholly on its own display: not a pixel on the one beside it.
+                            assert!(p.pos.0 >= monitor.x && p.pos.0 + w <= monitor.x + monitor.w as i32, "across {what}");
+                            assert!(p.pos.1 >= monitor.y && p.pos.1 + h <= monitor.y + monitor.h as i32, "down {what}");
+                            if !collapsed {
+                                // What the page is told is the window's physical size over the scale, to a physical pixel.
+                                assert!((p.panel.0 * scale - p.size.0 as f64).abs() <= 1.0, "panel w {what}");
+                                assert!((p.panel.1 * scale - p.size.1 as f64).abs() <= 1.0, "panel h {what}");
+                                assert!(p.panel.0 >= PANEL_MIN_W && p.panel.1 >= PANEL_MIN_H, "least {what}");
+                                // (Whole physical pixels: up to one of them over.)
+                                assert!(p.panel.0 <= PANEL_MAX_W + 1.0 / scale && p.panel.1 <= PANEL_MAX_H + 1.0 / scale, "most {what}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_every_scale_and_origin_every_dock_is_flush_with_its_edge_and_on_its_display() {
+        let origins = [(0, 0), (-1920, 0), (0, -1080), (-3840, -200), (2560, 0), (-2560, -1440)];
+        for scale in scales() {
+            for (lw, lh) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+                for (ox, oy) in origins {
+                    let monitor = rect(ox, oy, (lw * scale).round() as u32, (lh * scale).round() as u32);
+                    for work in work_areas(monitor, scale) {
+                        for dock in [Dock::Top, Dock::Bottom, Dock::Left, Dock::Right] {
+                            for collapsed in [false, true] {
+                                let what = format!("{dock:?} {monitor:?} {work:?} {scale} {collapsed}");
+                                let p = place(dock, monitor, work, scale, collapsed);
+                                let (w, h) = (p.size.0 as i32, p.size.1 as i32);
+                                let (x, y) = p.pos;
+                                // On its own display, whole.
+                                assert!(x >= monitor.x && x + w <= monitor.right() && y >= monitor.y && y + h <= monitor.bottom(), "on display {what}");
+                                // Flush with the edge it hangs from.
+                                match dock {
+                                    Dock::Top => assert_eq!(y, monitor.y, "{what}"),
+                                    Dock::Bottom => assert_eq!(y + h, work.bottom(), "{what}"),
+                                    Dock::Left => assert_eq!(x, work.x, "{what}"),
+                                    Dock::Right => assert_eq!(x + w, work.right(), "{what}"),
+                                }
+                                // Inside the work area, but the top, which hangs over the taskbar on purpose.
+                                if dock != Dock::Top {
+                                    assert!(x >= work.x && x + w <= work.right() && y >= work.y && y + h <= work.bottom(), "in work area {what}");
+                                }
+                                // The page's size is the window's, over the scale, to a pixel.
+                                if !collapsed {
+                                    assert!((p.panel.0 * scale - p.size.0 as f64).abs() <= 1.0 && (p.panel.1 * scale - p.size.1 as f64).abs() <= 1.0, "panel {what}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_window_larger_than_its_room_is_kept_on_the_display() {
         // 320 logical is the least the panel is, and the work area is only 200 tall.
