@@ -120,6 +120,14 @@ pub fn relay_socket_path() -> Option<PathBuf> {
     is_private_dir(&dir).then(|| dir.join("nook.sock"))
 }
 
+/// Takes the relay's socket file away when Nook closes, so that the next Nook —
+/// a restart's — finds nothing there to wonder about (pipe.rs).
+pub fn release_relay() {
+    if let Some(path) = relay_socket_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 // ── Processes ─────────────────────────────────────────────────────────────────
 
 /// Nothing to hide: a spawned process only gets a terminal if it asks for one.

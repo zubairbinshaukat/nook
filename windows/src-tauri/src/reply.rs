@@ -500,12 +500,96 @@ pub fn session_reply_cancel(app: AppHandle, tool: String, session_id: String) {
     }
 }
 
+/// Stops every run Nook started, for when it closes: each is told to stop, and
+/// its own thread ends it — the child and everything it started (`kill_tree`) —
+/// before this returns, or after `wait` at the latest. Returns how many there
+/// were. Without it, a reply that was running goes on, with no Nook to say so.
+pub fn stop_all(runs: &Runs, wait: Duration) -> usize {
+    let count = {
+        let map = runs.0.lock().unwrap();
+        for cancel in map.values() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        map.len()
+    };
+    let until = Instant::now() + wait;
+    while !runs.0.lock().unwrap().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    /// A program that does nothing for a long while, the way a reply that is running would.
+    fn sleeper() -> Command {
+        let mut cmd;
+        if cfg!(windows) {
+            cmd = Command::new("ping");
+            cmd.args(["-n", "60", "127.0.0.1"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(platform::CREATE_NO_WINDOW);
+            }
+        } else {
+            cmd = Command::new("sleep");
+            cmd.arg("60");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+        }
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd
+    }
+
+    #[test]
+    fn closing_stops_the_runs_that_are_going_and_waits_for_them() {
+        let runs = Arc::new(Runs::default());
+        let started = Instant::now();
+        let mut threads = Vec::new();
+        for key in ["claude:a", "codex:b"] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            runs.0.lock().unwrap().insert(key.to_string(), cancel.clone());
+            let mut child = sleeper().spawn().unwrap();
+            // As `begin`'s thread: watch, then free the place.
+            let runs = runs.clone();
+            threads.push(std::thread::spawn(move || {
+                let outcome = watch(&mut child, &cancel, MAX_RUN);
+                runs.0.lock().unwrap().remove(key);
+                outcome
+            }));
+        }
+        assert_eq!(stop_all(&runs, Duration::from_secs(10)), 2);
+        assert!(runs.0.lock().unwrap().is_empty());
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), Outcome::Cancelled);
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "the children were stopped, not waited out");
+        // Nothing going: nothing to stop, and no waiting.
+        let idle = Instant::now();
+        assert_eq!(stop_all(&runs, Duration::from_secs(10)), 0);
+        assert!(idle.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn closing_does_not_wait_longer_than_it_was_given_for_a_run_that_will_not_end() {
+        let runs = Runs::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        runs.0.lock().unwrap().insert("claude:stuck".into(), cancel.clone());
+        let started = Instant::now();
+        assert_eq!(stop_all(&runs, Duration::from_millis(100)), 1);
+        // It was told, and Nook did not hang on it.
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

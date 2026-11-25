@@ -24,6 +24,7 @@ mod reply;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod reply_here;
 mod replyformat;
+mod restart;
 mod settings;
 mod shelf;
 mod shortcut;
@@ -793,15 +794,18 @@ fn open_log_folder() {
 /// Closes Nook and starts it again: what puts a missing relay back in place
 /// (hooks.rs `ensure_hook_exe` runs at launch). It goes through the ordinary
 /// way out, so the global shortcuts and the single-instance lock are let go
-/// before the new process asks for them.
+/// before the new process asks for them. The tray's "Restart Nook" does the same
+/// (restart.rs): requests still waiting are declined first, never allowed.
 #[tauri::command]
 fn restart_app(app: AppHandle) {
     log::line("restart asked for in the settings window");
-    app.request_restart();
+    restart::restart_now(&app);
 }
 
 pub fn run() {
     platform::prepare_environment();
+    // Was the Nook before this one restarted while paused?
+    restart::start();
     let loaded = settings::load();
     let gate = Arc::new(PollGate::new());
 
@@ -868,6 +872,8 @@ pub fn run() {
             data_paths,
             open_log_folder,
             restart_app,
+            restart::set_paused,
+            restart::paused_at_start,
             update::update_check,
             update::update_last,
             update::update_open,
@@ -933,9 +939,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running Nook")
         .run(|app, event| {
-            // Quitting: the OS gets the global shortcuts back.
+            // Quitting or restarting: the OS gets the global shortcuts back, requests still
+            // waiting are declined, the replies Nook started are stopped (restart.rs).
             if let tauri::RunEvent::Exit = event {
                 shortcut::stop(app);
+                restart::on_exit(app);
             }
         });
 }

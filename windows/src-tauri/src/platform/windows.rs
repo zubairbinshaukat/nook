@@ -74,6 +74,9 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// Nothing to set up before the webview starts.
 pub fn prepare_environment() {}
 
+/// A named pipe goes with the process that holds it: nothing to take away.
+pub fn release_relay() {}
+
 pub fn local_time() -> LocalTime {
     let t = unsafe { GetLocalTime() };
     LocalTime {

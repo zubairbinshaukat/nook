@@ -1,5 +1,5 @@
 // Notification-area icon: Open, Hide / Show island, Show / Hide agents list,
-// Settings, Pause, Quit. IDs and actions are independent of the visible labels.
+// Settings, Pause, Restart, Quit. IDs and actions are independent of the visible labels.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
@@ -15,9 +15,12 @@ const HIDE_ID: &str = "hide";
 const AGENTS_ID: &str = "agents";
 const SETTINGS_ID: &str = "settings";
 const PAUSE_ID: &str = "pause";
+const RESTART_ID: &str = "restart";
 const QUIT_ID: &str = "quit";
 #[cfg(test)]
-const MENU_IDS: &[&str] = &[OPEN_ID, HIDE_ID, AGENTS_ID, SETTINGS_ID, PAUSE_ID, QUIT_ID];
+const MENU_IDS: &[&str] = &[
+    OPEN_ID, HIDE_ID, AGENTS_ID, SETTINGS_ID, PAUSE_ID, RESTART_ID, QUIT_ID,
+];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct InitialMenuEnabled {
     open: bool,
@@ -25,6 +28,7 @@ struct InitialMenuEnabled {
     agents: bool,
     settings: bool,
     pause: bool,
+    restart: bool,
     quit: bool,
 }
 
@@ -34,12 +38,14 @@ const MENU_ENABLED: InitialMenuEnabled = InitialMenuEnabled {
     agents: false,
     settings: true,
     pause: true,
+    restart: true,
     quit: true,
 };
 
 #[derive(Debug, Eq, PartialEq)]
 enum TrayAction {
     Quit,
+    Restart,
     Settings,
     ToggleIsland,
     ToggleAgents,
@@ -49,6 +55,7 @@ enum TrayAction {
 fn action_for_id(id: &str) -> TrayAction {
     match id {
         QUIT_ID => TrayAction::Quit,
+        RESTART_ID => TrayAction::Restart,
         SETTINGS_ID => TrayAction::Settings,
         HIDE_ID => TrayAction::ToggleIsland,
         AGENTS_ID => TrayAction::ToggleAgents,
@@ -105,6 +112,7 @@ impl Language {
                 "Settings…",
                 "Pause",
                 "Quit",
+                "Restart Nook",
             ],
             Self::Uk => [
                 "Відкрити Nook",
@@ -115,6 +123,7 @@ impl Language {
                 "Налаштування…",
                 "Призупинити",
                 "Вийти",
+                "Перезапустити Nook",
             ],
             Self::Pl => [
                 "Otwórz Nook",
@@ -125,6 +134,7 @@ impl Language {
                 "Ustawienia…",
                 "Wstrzymaj",
                 "Zakończ",
+                "Uruchom Nook ponownie",
             ],
             Self::Ru => [
                 "Открыть Nook",
@@ -135,6 +145,7 @@ impl Language {
                 "Настройки…",
                 "Приостановить",
                 "Выйти",
+                "Перезапустить Nook",
             ],
         };
         words[key as usize]
@@ -174,6 +185,7 @@ enum MenuText {
     Settings,
     Pause,
     Quit,
+    Restart,
 }
 
 fn language_for_locale(locale: &str) -> Option<Language> {
@@ -283,6 +295,7 @@ struct TrayMenu {
     agents: MenuItem<Wry>,
     settings: MenuItem<Wry>,
     pause: MenuItem<Wry>,
+    restart: MenuItem<Wry>,
     quit: MenuItem<Wry>,
     state: Mutex<TrayState>,
     updates: Sender<AppHandle>,
@@ -357,6 +370,7 @@ fn update_worker(updates: Receiver<AppHandle>) {
         let _ = menu.agents.set_enabled(view.agents_enabled);
         let _ = menu.settings.set_text(language.text(MenuText::Settings));
         let _ = menu.pause.set_text(language.text(MenuText::Pause));
+        let _ = menu.restart.set_text(language.text(MenuText::Restart));
         let _ = menu.quit.set_text(language.text(MenuText::Quit));
     }
 }
@@ -405,6 +419,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         MENU_ENABLED.pause,
         None::<&str>,
     )?;
+    let restart = MenuItem::with_id(
+        app,
+        RESTART_ID,
+        language.text(MenuText::Restart),
+        MENU_ENABLED.restart,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(
         app,
         QUIT_ID,
@@ -418,7 +439,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &open, &hide, &agents, &sep1, &settings, &pause, &sep2, &quit,
+            &open, &hide, &agents, &sep1, &settings, &pause, &sep2, &restart, &quit,
         ],
     )?;
     let (updates, update_receiver) = mpsc::channel();
@@ -428,6 +449,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         agents,
         settings,
         pause,
+        restart,
         quit,
         state: Mutex::new(TrayState {
             language,
@@ -447,6 +469,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(
             |app: &AppHandle, event| match action_for_id(event.id.as_ref()) {
                 TrayAction::Quit => app.exit(0),
+                TrayAction::Restart => {
+                    crate::log::line("restart asked for in the tray");
+                    crate::restart::restart_now(app);
+                }
                 TrayAction::Settings => crate::show_settings_window(app),
                 TrayAction::ToggleIsland => visibility::toggle(app),
                 TrayAction::ToggleAgents => crate::agents::toggle(app),
@@ -599,7 +625,7 @@ mod tests {
     fn tray_ids_enabled_defaults_and_actions_remain_stable() {
         assert_eq!(
             MENU_IDS,
-            &["open", "hide", "agents", "settings", "pause", "quit"]
+            &["open", "hide", "agents", "settings", "pause", "restart", "quit"]
         );
         assert_eq!(
             MENU_ENABLED,
@@ -609,6 +635,7 @@ mod tests {
                 agents: false,
                 settings: true,
                 pause: true,
+                restart: true,
                 quit: true
             }
         );
@@ -624,6 +651,7 @@ mod tests {
             TrayAction::Forward { wake_island: false }
         );
         assert_eq!(action_for_id(QUIT_ID), TrayAction::Quit);
+        assert_eq!(action_for_id(RESTART_ID), TrayAction::Restart);
     }
 
     #[test]
@@ -633,6 +661,7 @@ mod tests {
             assert!(!language.text(MenuText::Settings).is_empty());
             assert!(!language.text(MenuText::Pause).is_empty());
             assert!(!language.text(MenuText::Quit).is_empty());
+            assert!(!language.text(MenuText::Restart).is_empty());
             assert_ne!(language.island_label(false), language.island_label(true));
             assert_ne!(language.agents_label(false), language.agents_label(true));
         }

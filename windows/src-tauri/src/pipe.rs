@@ -61,9 +61,55 @@ pub enum Reply {
     Decline,
 }
 
-/// Permission requests the island has been told about.
+/// Permission requests the island has been told about — Claude Code's, Codex's
+/// and Cursor's alike: their relays all wait on the same pipe, whoever's they are.
 #[derive(Default)]
 pub struct Pending(pub Mutex<HashMap<String, mpsc::Sender<Reply>>>);
+
+impl Pending {
+    /// Says to every request still waiting that nobody will answer it, and
+    /// forgets them: each relay then exits at once and its agent asks in its own
+    /// terminal, exactly as if Nook were closed. Never an allow — a request that
+    /// was not clicked is not approved. Used when Nook restarts or quits, with
+    /// cards that were never answered. Returns how many there were.
+    pub fn decline_all(&self) -> usize {
+        let waiting: Vec<(String, mpsc::Sender<Reply>)> = self.0.lock().unwrap().drain().collect();
+        for (_, tx) in &waiting {
+            // A full queue is dropped with its sender below: the wait ends with nothing said either way.
+            let _ = tx.try_send(Reply::Decline);
+        }
+        waiting.len()
+    }
+}
+
+/// Whether an event is one the relay waits on a human for. The same event for
+/// every agent: Codex's and Cursor's relays rewrite theirs into Claude Code's
+/// `PermissionRequest`, so one path serves all three.
+fn waits_for_human(payload: &Value) -> bool {
+    payload.get("hook_event_name").and_then(Value::as_str) == Some("PermissionRequest")
+}
+
+/// How many times a name that was not free yet is tried for, and the pause
+/// between: a restart starts the new Nook while the old one is still letting go,
+/// so for up to two seconds the pipe or the socket is still the old one's.
+const BIND_TRIES: u32 = 20;
+const BIND_PAUSE: Duration = Duration::from_millis(100);
+
+/// Calls `bind` until it gives a server, at most `tries` times, `pause` apart.
+/// The last error when it never does.
+async fn bind_with_retry<T, E>(mut bind: impl FnMut() -> Result<T, E>, tries: u32, pause: Duration) -> Result<T, E> {
+    let mut attempt = 1;
+    loop {
+        match bind() {
+            Ok(server) => return Ok(server),
+            Err(err) if attempt >= tries => return Err(err),
+            Err(_) => {
+                attempt += 1;
+                tokio::time::sleep(pause).await;
+            }
+        }
+    }
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -149,7 +195,8 @@ pub fn start(app: AppHandle) {
                 return;
             }
         };
-        let mut server = match acl.create(&name, true) {
+        // Still the old Nook's for a moment after a restart: asked again for two seconds.
+        let mut server = match bind_with_retry(|| acl.create(&name, true), BIND_TRIES, BIND_PAUSE).await {
             Ok(s) => s,
             Err(err) => {
                 fail("cannot open the relay pipe", err);
@@ -188,9 +235,11 @@ pub fn start(app: AppHandle) {
         };
         // A socket file left behind by a crash answers nothing and can go. One
         // that answers belongs to a Nook that is still running: like
-        // first_pipe_instance on Windows, we refuse to serve on top of it.
+        // first_pipe_instance on Windows, we refuse to serve on top of it — but
+        // only after two seconds of asking, for a Nook that is just closing in a restart.
         if path.exists() {
-            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            let free = || if std::os::unix::net::UnixStream::connect(&path).is_ok() { Err(()) } else { Ok(()) };
+            if bind_with_retry(free, BIND_TRIES, BIND_PAUSE).await.is_err() {
                 log::line("another Nook already serves the relay socket");
                 return;
             }
@@ -365,7 +414,7 @@ async fn handle(app: AppHandle, mut pipe: impl Relay) {
         log::line(format!("hook {event} runs in {}", if target.label.is_empty() { "an unknown place" } else { target.label }));
     }
 
-    if event != "PermissionRequest" {
+    if !waits_for_human(&payload) {
         log::line(format!("hook {event}{}", subagent_note(&event, &payload).unwrap_or_default()));
         let _ = app.emit_to(WINDOW_LABEL, "hook", payload);
         pipe.finish();
@@ -516,6 +565,113 @@ pub fn answer_question(app: &AppHandle, request_id: &str, answers: &serde_json::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request waiting, as `handle` leaves it: its sender in the map, and the end its relay waits on.
+    fn wait(pending: &Pending, id: &str) -> mpsc::Receiver<Reply> {
+        let (tx, rx) = mpsc::channel::<Reply>(4);
+        pending.0.lock().unwrap().insert(id.to_string(), tx);
+        rx
+    }
+
+    #[test]
+    fn every_agents_permission_request_waits_for_a_human_on_the_same_path() {
+        // As each relay sends it: Claude Code's own, and Codex's and Cursor's rewritten into it.
+        let claude = json!({ "hook_event_name": "PermissionRequest", "session_id": "s", "tool_name": "Bash" });
+        let codex = json!({ "hook_event_name": "PermissionRequest", "session_id": "s", "nook_tool": "codex", "tool_name": "Bash" });
+        let cursor = json!({ "hook_event_name": "PermissionRequest", "session_id": "cursor:c", "nook_tool": "cursor" });
+        for payload in [claude, codex, cursor] {
+            assert!(waits_for_human(&payload), "{payload}");
+        }
+        // Nothing else holds a connection open for an answer.
+        for event in ["PreToolUse", "PostToolUse", "Stop", "SessionStart", "Notification", "permissionrequest", ""] {
+            assert!(!waits_for_human(&json!({ "hook_event_name": event, "nook_tool": "codex" })), "{event}");
+        }
+        assert!(!waits_for_human(&json!({})));
+    }
+
+    #[test]
+    fn closing_declines_every_waiting_request_of_every_agent_and_never_allows() {
+        let pending = Pending::default();
+        // One of each agent's, and one whose card the user has already seen (acknowledged).
+        let mut waiting: Vec<_> = ["10-1", "10-2", "10-3", "10-4"].iter().map(|id| wait(&pending, id)).collect();
+        pending.0.lock().unwrap().get("10-4").unwrap().try_send(Reply::Ack).unwrap();
+        assert_eq!(pending.decline_all(), 4);
+        assert!(pending.0.lock().unwrap().is_empty());
+        for rx in &mut waiting {
+            let mut said = Vec::new();
+            while let Ok(reply) = rx.try_recv() {
+                said.push(reply);
+            }
+            // Declined (the card was acknowledged first, for one) — and not a single decision.
+            assert!(matches!(said.last(), Some(Reply::Decline)), "the last word is a decline");
+            assert!(said.iter().all(|reply| matches!(reply, Reply::Ack | Reply::Decline)));
+            // The relay's end is closed: nothing can still be sent to it.
+            assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+        }
+        // Nothing left: asked again, there is nothing to say.
+        assert_eq!(pending.decline_all(), 0);
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_declined_in_full_still_ends_with_no_decision() {
+        let pending = Pending::default();
+        let mut rx = wait(&pending, "10-1");
+        let tx = pending.0.lock().unwrap().get("10-1").cloned().unwrap();
+        for _ in 0..4 {
+            tx.try_send(Reply::Ack).unwrap();
+        }
+        drop(tx);
+        // The queue is full, so the decline does not fit: the relay's end is closed all the same.
+        assert_eq!(pending.decline_all(), 1);
+        let mut said = 0;
+        while let Ok(reply) = rx.try_recv() {
+            assert!(matches!(reply, Reply::Ack));
+            said += 1;
+        }
+        assert_eq!(said, 4);
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    }
+
+    /// Runs a future to its end on a runtime of its own, with timers.
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn a_name_the_old_nook_still_holds_is_asked_for_again_until_it_is_free() {
+        // Held for the first three tries, free on the fourth.
+        let mut calls = 0;
+        let bound = block_on(bind_with_retry(
+            || {
+                calls += 1;
+                if calls < 4 { Err("in use") } else { Ok(calls) }
+            },
+            BIND_TRIES,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(bound, Ok(4));
+        // Free at once: asked once.
+        let mut calls = 0;
+        assert_eq!(block_on(bind_with_retry(|| { calls += 1; Ok::<_, ()>(()) }, BIND_TRIES, Duration::from_millis(1))), Ok(()));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_name_that_stays_held_is_given_up_on_after_the_last_try_with_its_error() {
+        let mut calls = 0;
+        let bound: Result<(), String> = block_on(bind_with_retry(
+            || {
+                calls += 1;
+                Err(format!("held on try {calls}"))
+            },
+            5,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(bound, Err("held on try 5".to_string()));
+        assert_eq!(calls, 5);
+        // Two seconds in all, as the plan says: twenty tries, a tenth of a second apart.
+        assert_eq!(BIND_PAUSE * (BIND_TRIES - 1), Duration::from_millis(1900));
+    }
 
     #[test]
     fn the_pipe_grants_only_the_user_and_system() {

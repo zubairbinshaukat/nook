@@ -92,8 +92,11 @@ async function main() {
 
   await onEvent<{ x: number; y: number }>("cursor", ({ x, y }) => island.onCursor(x, y));
 
+  // Rust keeps a note of it, so that a restart (the tray's "Restart Nook") leaves the island as paused as it was.
   const setPaused = (on: boolean) => {
+    if (State.paused === on) return;
     State.paused = on;
+    if (IS_TAURI) void invoke("set_paused", { on }).catch(() => {});
   };
 
   await onEvent<string>("tray", (what) => {
@@ -159,6 +162,11 @@ async function main() {
   agentsFeed.poke();
 
   island.launch();
+  // Nook was restarted while paused: it comes back paused, and hidden as Pause hides it.
+  if ((await ask("paused_at_start")) === true) {
+    setPaused(true);
+    island.fsm.forceHidden();
+  }
 
   // In a plain browser there is no wake strip behind the cursor: make the whole
   // page wake the island so the visuals can be checked with `npm run dev`.
