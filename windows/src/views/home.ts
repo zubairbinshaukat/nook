@@ -400,7 +400,11 @@ export function buildHome(actions: ViewActions): ViewHost {
     } else {
       empty.append(
         h("div", { class: "title", text: im("island.home.noClaudeSessions") }),
-        h("div", { class: "sub", text: im("island.home.runClaude") }),
+        h("div", { class: "sub" },
+          im("island.home.runClaudeBefore"),
+          h("code", { class: "code", text: "claude" }),
+          im("island.home.runClaudeAfter"),
+        ),
       );
     }
   }

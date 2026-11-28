@@ -5,11 +5,12 @@
 
 import { botGlowColor, type BotStateName } from "../core/layout";
 import {
-  State, TURN_DONE, isQuiet, subagentAsks, subagentName, turnSteps,
+  State, TURN_DONE, isQuiet, subagentAsks, turnSteps,
   type AgentTask, type ClaudeSession, type Subagent,
 } from "../core/state";
 import { COLOR } from "./palette";
 import { activityLineText, stepName } from "./step-labels";
+import { subagentRequestWords } from "./subagent-copy";
 import { currentIslandLanguage, formatNumber, tIsland } from "../core/i18n";
 
 // ── The rules, as constants ───────────────────────────────────────────────────
@@ -237,10 +238,7 @@ export function doingOf(entry: Entry): string {
   if (request) {
     const agent = request.agentId ? session.subagents.find((a) => a.id === request.agentId) : null;
     const what = session.question ? oneLine(session.question.questions[0]?.question) || tIsland("island.status.questionFallback") : oneLine(session.approval?.command);
-    if (agent) {
-      const kind = tIsland("island.status.subagentKind", { kind: agent.type ?? "" });
-      return tIsland(session.question ? "island.status.subagentAsks" : "island.status.subagentNeedsPermission", { name: subagentName(agent), kind, what });
-    }
+    if (agent) return subagentRequestWords(agent, session.question != null, what);
     return session.question ? tIsland("island.status.asAsking", { what }) : what;
   }
   if (session.state === "error") return tIsland("island.status.sessionError");

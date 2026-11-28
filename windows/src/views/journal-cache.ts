@@ -22,6 +22,13 @@ export function cacheJournalEntry<T>(
   return { entry, previous, changed: true, localeChanged: previous != null && !previous.key.startsWith(`${language}~`) };
 }
 
+/** An edit animates only when its content was newly drawn, never on a cache hit or locale repaint. */
+export function shouldTypeJournalEntry<T extends { lines: readonly unknown[] }>(
+  cached: { entry: JournalEntryNode<T>; changed: boolean; localeChanged: boolean },
+): boolean {
+  return cached.changed && !cached.localeChanged && cached.entry.el.lines.length > 0;
+}
+
 export function journalClock(at: number): string {
   return new Intl.DateTimeFormat(localeFor(currentIslandLanguage()), { hour: "2-digit", minute: "2-digit" }).format(new Date(at));
 }

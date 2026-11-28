@@ -39,7 +39,7 @@ import { TOOL_NAME, toolMark } from "./tool";
 import { buildReplyBox } from "./reply-box";
 import type { SessionAgent } from "../core/state";
 import { stepIcon, stepPreview, type ToType } from "./step";
-import { cacheJournalEntry, journalClock, journalEntryCopy, type JournalEntryNode } from "./journal-cache";
+import { cacheJournalEntry, journalClock, journalEntryCopy, shouldTypeJournalEntry, type JournalEntryNode } from "./journal-cache";
 import { botGlowColor } from "../core/layout";
 import { contextUse } from "../core/context";
 import { Reader } from "../core/reading";
@@ -1295,7 +1295,7 @@ export function buildSession(actions: ViewActions): ViewHost {
         if (!entering && !cached.localeChanged) cached.entry.el.el.classList.add(cached.previous ? "more" : "in");
         cached.previous?.el.el.replaceWith(cached.entry.el.el);
       }
-      if (cached.entry.el.lines.length > 0) toType = { lines: cached.entry.el.lines, kind: fileKind(step.target ?? "") };
+      if (shouldTypeJournalEntry(cached)) toType = { lines: cached.entry.el.lines, kind: fileKind(step.target ?? "") };
       nodes.push(cached.entry.el.el);
     }
     if (!told) nodes.push(apart);

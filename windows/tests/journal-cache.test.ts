@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { localeFor, setIslandLanguage, type Language } from "../src/core/i18n.ts";
 import { newStep, type SessionStep } from "../src/core/state.ts";
-import { cacheJournalEntry, journalEntryCopy, type JournalEntryNode } from "../src/views/journal-cache.ts";
+import { cacheJournalEntry, journalEntryCopy, shouldTypeJournalEntry, type JournalEntryNode } from "../src/views/journal-cache.ts";
 
 interface RenderedRow {
   tool: string;
@@ -73,4 +73,37 @@ test("syncJournal uses the locale-aware cache and production row renderer", () =
   const source = readFileSync(fileURLToPath(new URL("../src/views/session.ts", import.meta.url)), "utf8");
   assert.match(source, /cacheJournalEntry\(entries, step, key/);
   assert.match(source, /journalEntryCopy\(step\)/);
+  assert.match(source, /if \(shouldTypeJournalEntry\(cached\)\) toType =/,
+    "typing is scheduled only for a newly drawn non-locale entry");
+  assert.match(source, /else if \(revealed\?\.isConnected\) \{\s*journal\.scrollTop \+= revealed\.getBoundingClientRect\(\)\.top/,
+    "when no edit needs typing, opening a reply restores that reply to the top");
+});
+
+test("journal edit typing is one-shot and does not restart on cache hits or locale redraws", () => {
+  const edit = newStep("Edit", "edit", "src/file.ts");
+  const entries = new WeakMap<SessionStep, JournalEntryNode<{ lines: { text: string }[] }>>();
+  const render = () => ({ lines: [{ text: "+new line" }] });
+
+  try {
+    setIslandLanguage("en");
+    const first = cacheJournalEntry(entries, edit, "patch-v1", render);
+    assert.equal(shouldTypeJournalEntry(first), true, "a newly drawn edit can animate");
+
+    const same = cacheJournalEntry(entries, edit, "patch-v1", render);
+    assert.equal(same.changed, false);
+    assert.equal(shouldTypeJournalEntry(same), false, "an unchanged cached edit does not restart its animation");
+
+    setIslandLanguage("uk");
+    const localized = cacheJournalEntry(entries, edit, "patch-v1", render);
+    assert.equal(localized.changed, true);
+    assert.equal(localized.localeChanged, true);
+    assert.equal(shouldTypeJournalEntry(localized), false, "locale repaint does not start a new animation");
+
+    const replaced = cacheJournalEntry(entries, edit, "patch-v2", render);
+    assert.equal(replaced.changed, true);
+    assert.equal(replaced.localeChanged, false);
+    assert.equal(shouldTypeJournalEntry(replaced), true, "a content replacement may animate its new lines");
+  } finally {
+    setIslandLanguage("en");
+  }
 });

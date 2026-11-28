@@ -255,3 +255,49 @@ test("localized text and labels update in place while a searched control keeps f
   dom.refreshTextLocalization(results as unknown as ParentNode);
   assert.equal(queryTitle.textContent, copy.tSettings("Search", "uk"));
 });
+
+test("Home keeps claude in inline code while localized copy changes in place", async () => {
+  const global = globalThis as any;
+  global.Element = TestElement;
+  global.NodeFilter = { SHOW_TEXT: 4 };
+  global.document = {
+    createElement: () => new TestElement(),
+    createTextNode: (value: string) => new TestText(value),
+    createTreeWalker(root: TestElement) {
+      const nodes: TestText[] = [];
+      const visit = (el: TestElement) => { for (const child of el.children) child instanceof TestText ? nodes.push(child) : visit(child); };
+      visit(root);
+      let index = 0;
+      return { nextNode: () => nodes[index++] ?? null };
+    },
+  };
+  const dom = await import("../src/views/dom.ts");
+  const i18n = await import("../src/core/i18n.ts");
+  const homeSource = readFileSync(new URL("../src/views/home.ts", import.meta.url), "utf8");
+  const before = homeSource.indexOf('im("island.home.runClaudeBefore")');
+  const code = homeSource.indexOf('h("code", { class: "code", text: "claude" })', before);
+  const after = homeSource.indexOf('im("island.home.runClaudeAfter")', code);
+  assert.ok(before >= 0 && before < code && code < after, "Home composes live localized text around the original inline code element");
+
+  const root = dom.h("div", { class: "sub" },
+    dom.im("island.home.runClaudeBefore"),
+    dom.h("code", { class: "code", text: "claude" }),
+    dom.im("island.home.runClaudeAfter"),
+  ) as unknown as TestElement;
+  const command = root.children[1] as TestElement;
+  const expected = {
+    en: "Run claude in any project folder and it shows up here.",
+    uk: "Запустіть claude у будь-якій теці проєкту, і сеанс з’явиться тут.",
+    pl: "Uruchom claude w folderze projektu, a sesja pojawi się tutaj.",
+    ru: "Запустите claude в папке проекта, и сеанс появится здесь.",
+  } as const;
+  for (const language of ["en", "uk", "pl", "ru"] as const) {
+    i18n.setIslandLanguage(language);
+    dom.refreshIslandLocalization(root as unknown as ParentNode);
+    assert.equal(root.textContent, expected[language], `${language} Home sentence`);
+    assert.equal(root.children[1], command, `${language} keeps the existing code element`);
+    assert.equal(command.className, "code");
+    assert.equal(command.textContent, "claude");
+  }
+  i18n.setIslandLanguage("en");
+});
