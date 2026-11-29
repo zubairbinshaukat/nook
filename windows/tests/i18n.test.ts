@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { DEFAULT_SETTINGS, ramWords, targetTip, targetWords } from "../src/core/state.ts";
-import { cardinalForm, contextUsageLabel, DICTIONARIES, ENGLISH, effectiveLanguage, formatNumber, localeFor, ISLAND_DICTIONARIES, ISLAND_ENGLISH, setIslandLanguage, t, tIsland, translatedValue, usageSourceDescription } from "../src/core/i18n.ts";
+import { agentsContextLabel, agentsProjectTip, agentsRowLabel, AGENTS_DICTIONARIES, AGENTS_ENGLISH, cardinalForm, contextUsageLabel, DICTIONARIES, ENGLISH, effectiveLanguage, formatNumber, localeFor, ISLAND_DICTIONARIES, ISLAND_ENGLISH, setIslandLanguage, t, tAgents, tIsland, translatedAgentsValue, translatedValue, usageSourceDescription } from "../src/core/i18n.ts";
 import { repliedWords } from "../src/core/state.ts";
 import { LOOK_RESET_FIELDS, lookAtDefaults, lookResetPatch } from "../src/settings/reset.ts";
 import { searchResultCount, settingsCopyKeys, settingsSearchMatches, settingsSearchWords, tSettings, translateSettingsSource } from "../src/core/settings-copy.ts";
@@ -37,6 +37,99 @@ function sourceEntries(source: string): Map<string, string> {
 function placeholders(value: string): string[] {
   return [...value.matchAll(/\{([a-zA-Z][\w]*)\}/g)].map((match) => match[1]!).sort();
 }
+
+test("Agents catalogs preserve English, cover all locales and fall back without exposing keys", () => {
+  const expected = {
+    en: { title: "Agents", empty: "No agents running", hide: "Hide", context: "Context 73%" },
+    uk: { title: "Агенти", empty: "Немає активних агентів", hide: "Сховати", context: "Контекст 73%" },
+    pl: { title: "Agenci", empty: "Brak uruchomionych agentów", hide: "Ukryj", context: "Kontekst 73%" },
+    ru: { title: "Агенты", empty: "Нет запущенных агентов", hide: "Скрыть", context: "Контекст 73%" },
+  } as const;
+  const keys = Object.keys(AGENTS_ENGLISH).sort();
+  for (const language of ["en", "uk", "pl", "ru"] as const) {
+    const dictionary = AGENTS_DICTIONARIES[language];
+    assert.deepEqual(Object.keys(dictionary).sort(), keys, `${language} Agents key parity`);
+    for (const key of keys as (keyof typeof AGENTS_ENGLISH)[]) {
+      assert.ok(dictionary[key].trim(), `${language}.${key} is non-empty`);
+      assert.deepEqual(placeholders(dictionary[key]), placeholders(AGENTS_ENGLISH[key]), `${language}.${key} placeholders`);
+      assert.notEqual(tAgents(key, {}, language), key, `${language}.${key} does not leak a raw key`);
+    }
+    assert.equal(tAgents("agents.title", {}, language), expected[language].title);
+    assert.equal(tAgents("agents.empty", {}, language), expected[language].empty);
+    assert.equal(tAgents("agents.hide", {}, language), expected[language].hide);
+    assert.equal(agentsContextLabel(73, language), expected[language].context);
+  }
+  assert.equal(AGENTS_DICTIONARIES.en, AGENTS_ENGLISH, "English is the source and fallback catalog");
+  assert.equal(translatedAgentsValue("agents.hide", {}), "Hide");
+  assert.equal(translatedAgentsValue("agents.hide", { "agents.hide": "   " }), "Hide");
+});
+
+test("Agents boot and settings changes resolve explicit and system languages, preserving live row state", () => {
+  assert.equal(effectiveLanguage("en", "ru"), "en");
+  assert.equal(effectiveLanguage("uk", "ru"), "uk");
+  assert.equal(effectiveLanguage("system", "pl"), "pl");
+  assert.equal(effectiveLanguage("system", "uk"), "uk");
+
+  const main = readFileSync(fileURLToPath(new URL("../src/agents/main.ts", import.meta.url)), "utf8");
+  assert.match(main, /systemLanguage = boot\.systemLanguage[\s\S]*effectiveLanguage\(settings\.language, systemLanguage\)/,
+    "initial locale comes from persisted settings and Rust's system language");
+  assert.match(main, /onEvent<Settings>\("settings-changed", \(next\) => \{[\s\S]*effectiveLanguage\(settings\.language, systemLanguage\)[\s\S]*paintCopy\(\)[\s\S]*render\(\)/,
+    "the app-wide settings event repaints the open Agents window");
+  assert.match(main, /let el = els\.get\(row\.key\);[\s\S]*if \(!el\) \{[\s\S]*el = makeRow\(row\)/,
+    "render reuses existing row elements, retaining their state during localization");
+  assert.doesNotMatch(main, /els\.clear\(|replaceChildren\(.*rows/,
+    "locale refresh does not discard the row map or recreate the list");
+});
+
+test("Agents labels preserve project names, row counts, statuses and context values", () => {
+  for (const language of ["en", "uk", "pl", "ru"] as const) {
+    const project = "Kilo/Мій-проєкт";
+    const tip = agentsProjectTip(project, 5, language);
+    const label = agentsRowLabel(project, 5, "agents.status.wait", language);
+    assert.ok(tip.startsWith(project), `${language}: project name remains unchanged in the tooltip`);
+    assert.ok(label.startsWith(project), `${language}: project name remains unchanged in the accessibility label`);
+    assert.ok(tip.includes("5"), `${language}: session count remains unchanged`);
+    assert.ok(label.includes("5"), `${language}: accessible session count remains unchanged`);
+    assert.ok(agentsContextLabel(87, language).includes("87%"), `${language}: context percentage stays exact`);
+    assert.equal(tAgents("agents.status.wait", {}, language), AGENTS_DICTIONARIES[language]["agents.status.wait"]);
+  }
+});
+
+test("Agents project tooltips use production locale plural forms in the complete sentence", () => {
+  const project = "Atlas";
+  const action = {
+    en: "click to go to its window",
+    uk: "натисніть, щоб перейти до його вікна",
+    pl: "kliknij, aby przejść do jego okna",
+    ru: "нажмите, чтобы перейти к его окну",
+  } as const;
+  for (const language of ["en", "uk", "pl", "ru"] as const) {
+    assert.equal(agentsProjectTip(project, 1, language), `${project} — ${action[language]}`,
+      `${language}: one session adds no count phrase`);
+  }
+
+  const cases = [
+    ["uk", 2, "Atlas: 2 сеанси — натисніть, щоб перейти до його вікна"],
+    ["uk", 5, "Atlas: 5 сеансів — натисніть, щоб перейти до його вікна"],
+    ["uk", 21, "Atlas: 21 сеанс — натисніть, щоб перейти до його вікна"],
+    ["pl", 22, "Atlas: 22 sesje — kliknij, aby przejść do jego okna"],
+    ["pl", 25, "Atlas: 25 sesji — kliknij, aby przejść do jego okna"],
+    ["ru", 2, "Atlas: 2 сеанса — нажмите, чтобы перейти к его окну"],
+  ] as const;
+  for (const [language, count, expected] of cases) {
+    assert.equal(agentsProjectTip(project, count, language), expected, `${language} ${count}: full tooltip`);
+  }
+
+  assert.equal(agentsRowLabel(project, 22, "agents.status.work", "pl"), "Atlas, 22 sesje, pracuje");
+  assert.equal(agentsRowLabel(project, 25, "agents.status.work", "pl"), "Atlas, 25 sesji, pracuje");
+  assert.equal(agentsRowLabel(project, 2, "agents.status.work", "ru"), "Atlas, 2 сеанса, работает");
+  assert.equal(tAgents("agents.status.work", {}, "pl"), "PRACUJE");
+  assert.equal(tAgents("agents.status.idle", {}, "pl"), "BEZCZYNNY");
+  assert.equal(tAgents("agents.status.work", {}, "ru"), "РАБОТАЕТ");
+  assert.equal(tAgents("agents.status.idle", {}, "ru"), "ПРОСТОЙ");
+  assert.equal(agentsRowLabel(project, 5, "agents.status.idle", "pl"), "Atlas, 5 sesji, bezczynny");
+  assert.equal(agentsRowLabel(project, 2, "agents.status.idle", "ru"), "Atlas, 2 сеанса, простой");
+});
 
 test("Island catalogs have unique keys, full coverage, non-empty values and matching placeholders", () => {
   const expectedKeys = Object.keys(ISLAND_ENGLISH).sort();

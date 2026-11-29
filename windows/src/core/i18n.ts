@@ -30,6 +30,130 @@ export function pluralCategory(value: number, language: Language): Intl.LDMLPlur
 
 export type CardinalForm = "one" | "few" | "many" | "other";
 
+/** Typed copy used by the separate Agents webview. */
+export const AGENTS_ENGLISH = {
+  "agents.title": "Agents",
+  "agents.documentTitle": "Agents — Nook",
+  "agents.fiveHourLimit": "5-hour limit",
+  "agents.sevenDayLimit": "7-day limit",
+  "agents.hide": "Hide",
+  "agents.hideList": "Hide the agents list",
+  "agents.listLabel": "Agents, one row per project",
+  "agents.empty": "No agents running",
+  "agents.status.wait": "WAIT",
+  "agents.status.work": "WORK",
+  "agents.status.done": "DONE",
+  "agents.status.idle": "IDLE",
+  "agents.windowNotFound": "Window not found",
+  "agents.clickToOpen": "click to go to its window",
+  "agents.sessions.one": "{count} session",
+  "agents.sessions.few": "{count} sessions",
+  "agents.sessions.many": "{count} sessions",
+  "agents.sessions.other": "{count} sessions",
+  "agents.context": "Context {percent}%",
+} as const;
+
+export type AgentsTranslationKey = keyof typeof AGENTS_ENGLISH;
+export type AgentsDictionary = Readonly<Record<AgentsTranslationKey, string>>;
+
+export const AGENTS_DICTIONARIES: Readonly<Record<Language, AgentsDictionary>> = {
+  en: AGENTS_ENGLISH,
+  uk: {
+    "agents.title": "Агенти",
+    "agents.documentTitle": "Агенти — Nook",
+    "agents.fiveHourLimit": "Ліміт за 5 годин",
+    "agents.sevenDayLimit": "Ліміт за 7 днів",
+    "agents.hide": "Сховати",
+    "agents.hideList": "Сховати список агентів",
+    "agents.listLabel": "Агенти, один рядок на проєкт",
+    "agents.empty": "Немає активних агентів",
+    "agents.status.wait": "ЧЕКАЄ",
+    "agents.status.work": "ПРАЦЮЄ",
+    "agents.status.done": "ГОТОВО",
+    "agents.status.idle": "ПРОСТІЙ",
+    "agents.windowNotFound": "Вікно не знайдено",
+    "agents.clickToOpen": "натисніть, щоб перейти до його вікна",
+    "agents.sessions.one": "{count} сеанс",
+    "agents.sessions.few": "{count} сеанси",
+    "agents.sessions.many": "{count} сеансів",
+    "agents.sessions.other": "{count} сеансу",
+    "agents.context": "Контекст {percent}%",
+  },
+  pl: {
+    "agents.title": "Agenci",
+    "agents.documentTitle": "Agenci — Nook",
+    "agents.fiveHourLimit": "Limit 5-godzinny",
+    "agents.sevenDayLimit": "Limit 7-dniowy",
+    "agents.hide": "Ukryj",
+    "agents.hideList": "Ukryj listę agentów",
+    "agents.listLabel": "Agenci, jeden wiersz na projekt",
+    "agents.empty": "Brak uruchomionych agentów",
+    "agents.status.wait": "CZEKA",
+    "agents.status.work": "PRACUJE",
+    "agents.status.done": "GOTOWE",
+    "agents.status.idle": "BEZCZYNNY",
+    "agents.windowNotFound": "Nie znaleziono okna",
+    "agents.clickToOpen": "kliknij, aby przejść do jego okna",
+    "agents.sessions.one": "{count} sesja",
+    "agents.sessions.few": "{count} sesje",
+    "agents.sessions.many": "{count} sesji",
+    "agents.sessions.other": "{count} sesji",
+    "agents.context": "Kontekst {percent}%",
+  },
+  ru: {
+    "agents.title": "Агенты",
+    "agents.documentTitle": "Агенты — Nook",
+    "agents.fiveHourLimit": "Лимит за 5 часов",
+    "agents.sevenDayLimit": "Лимит за 7 дней",
+    "agents.hide": "Скрыть",
+    "agents.hideList": "Скрыть список агентов",
+    "agents.listLabel": "Агенты, одна строка на проект",
+    "agents.empty": "Нет запущенных агентов",
+    "agents.status.wait": "ЖДЁТ",
+    "agents.status.work": "РАБОТАЕТ",
+    "agents.status.done": "ГОТОВО",
+    "agents.status.idle": "ПРОСТОЙ",
+    "agents.windowNotFound": "Окно не найдено",
+    "agents.clickToOpen": "нажмите, чтобы перейти к его окну",
+    "agents.sessions.one": "{count} сеанс",
+    "agents.sessions.few": "{count} сеанса",
+    "agents.sessions.many": "{count} сеансов",
+    "agents.sessions.other": "{count} сеанса",
+    "agents.context": "Контекст {percent}%",
+  },
+};
+
+export function tAgents(
+  key: AgentsTranslationKey,
+  params: Record<string, string | number> = {},
+  language: Language = "en",
+): string {
+  const template = translatedAgentsValue(key, AGENTS_DICTIONARIES[language]);
+  return template.replace(/\{([a-zA-Z][\w]*)\}/g, (match, name: string) =>
+    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match);
+}
+
+export function translatedAgentsValue(key: AgentsTranslationKey, dictionary: Partial<AgentsDictionary>): string {
+  const value = dictionary[key];
+  return value?.trim() ? value : AGENTS_ENGLISH[key];
+}
+
+export function agentsProjectTip(project: string, count: number, language: Language): string {
+  const sessions = count > 1
+    ? `: ${tAgents(`agents.sessions.${cardinalForm(count, language)}`, { count }, language)}`
+    : "";
+  return `${project}${sessions} — ${tAgents("agents.clickToOpen", {}, language)}`;
+}
+
+export function agentsRowLabel(project: string, count: number, status: AgentsTranslationKey, language: Language): string {
+  const sessions = tAgents(`agents.sessions.${cardinalForm(count, language)}`, { count }, language);
+  return `${project}, ${sessions}, ${tAgents(status, {}, language).toLowerCase()}`;
+}
+
+export function agentsContextLabel(percent: number, language: Language): string {
+  return tAgents("agents.context", { percent }, language);
+}
+
 export function cardinalForm(value: number, language: Language): CardinalForm {
   const category = pluralCategory(value, language);
   return category === "one" || category === "few" || category === "many" ? category : "other";
