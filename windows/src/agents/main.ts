@@ -8,20 +8,25 @@
 import "../style.css";
 import "./agents.css";
 import { Bridge, IS_TAURI, onEvent } from "../core/bridge";
+import { agentsContextLabel, agentsProjectTip, agentsRowLabel, effectiveLanguage, tAgents, type Language } from "../core/i18n";
 import { DEFAULT_SETTINGS, FADE_MAX, FADE_MIN, usageLevel, usageShown, type Settings, type Usage } from "../core/state";
 import { h } from "../views/dom";
 import { toolMark } from "../views/tool";
 import { fadeOf } from "./fade";
 import { formatElapsed, formatTokens, readSnapshot, shownStatus, type AgentRow, type AgentStatus } from "./model";
 
-const WORDS: Record<AgentStatus, string> = { wait: "WAIT", work: "WORK", done: "DONE", idle: "IDLE" };
+const STATUS_KEYS: Record<AgentStatus, "agents.status.wait" | "agents.status.work" | "agents.status.done" | "agents.status.idle"> = {
+  wait: "agents.status.wait", work: "agents.status.work", done: "agents.status.done", idle: "agents.status.idle",
+};
 /** A row that could not be gone to stays dimmed this long. */
 const NOGO_MS = 1400;
 
 const root = document.getElementById("agents-root")!;
 const page = document.documentElement;
+page.style.visibility = "hidden";
 
 let settings: Settings = { ...DEFAULT_SETTINGS };
+let language: Language = "en";
 let rows: AgentRow[] = [];
 let usage: Usage | null = null;
 /** Whether Rust has the window on show; and the page's own word for it. */
@@ -38,14 +43,14 @@ function applyAppearance() {
 
 // ── The window ────────────────────────────────────────────────────────────────
 
-const title = h("span", { class: "ag-title", text: "Agents", "data-tauri-drag-region": true });
-const pill5 = pill("5-hour limit");
-const pill7 = pill("7-day limit");
-const close = h("button", { class: "ag-x", type: "button", title: "Hide", "aria-label": "Hide the agents list", text: "×" });
+const title = h("span", { class: "ag-title", text: tAgents("agents.title"), "data-tauri-drag-region": true });
+const pill5 = pill("agents.fiveHourLimit");
+const pill7 = pill("agents.sevenDayLimit");
+const close = h("button", { class: "ag-x", type: "button", text: "×" });
 close.addEventListener("click", () => void Bridge.agentsHide());
 const head = h("header", { class: "ag-head", "data-tauri-drag-region": true }, title, pill5.el, pill7.el, close);
-const list = h("ul", { class: "ag-list", role: "list", "aria-label": "Agents, one row per project" });
-const empty = h("p", { class: "ag-empty", role: "status", text: "No agents running" });
+const list = h("ul", { class: "ag-list", role: "list", "aria-label": tAgents("agents.listLabel") });
+const empty = h("p", { class: "ag-empty", role: "status", text: tAgents("agents.empty") });
 const panel = h("div", { id: "ag-panel" }, head, list, empty);
 type Grip = "left" | "right" | "bottom" | "bottom-left" | "bottom-right";
 const GRIPS: Grip[] = ["left", "right", "bottom", "bottom-left", "bottom-right"];
@@ -100,7 +105,7 @@ head.addEventListener("mousedown", (e) => {
   if (e.detail === 2) void Bridge.agentsResizeReset();
 });
 
-function pill(name: string) {
+function pill(name: "agents.fiveHourLimit" | "agents.sevenDayLimit") {
   const label = h("b");
   const value = h("span");
   const el = h("span", { class: "ag-pill", "data-tauri-drag-region": true }, label, value);
@@ -110,14 +115,14 @@ function pill(name: string) {
 
 /** One of the usage pills, from the usage Claude Code last reported; hidden while it is not known. */
 function paintPill(p: ReturnType<typeof pill>, short: string, win: Usage["fiveHour"], updatedAt: number) {
-  const shownUsage = usageShown(win, updatedAt, Date.now());
+  const shownUsage = usageShown(win, updatedAt, Date.now(), language);
   p.el.hidden = shownUsage == null;
   if (!shownUsage) return;
   p.label.textContent = short;
   p.value.textContent = `${shownUsage.percent}%`;
   p.el.dataset.level = usageLevel(shownUsage.percent);
   p.el.dataset.state = shownUsage.state;
-  p.el.title = [p.name, shownUsage.countdown].filter(Boolean).join(" · ");
+  p.el.title = [tAgents(p.name, {}, language), shownUsage.countdown].filter(Boolean).join(" · ");
 }
 
 function paintUsage() {
@@ -148,6 +153,26 @@ function say(node: HTMLElement, text: string) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+function paintCopy() {
+  page.lang = language;
+  const nativeTitle = tAgents("agents.documentTitle", {}, language);
+  document.title = nativeTitle;
+  if (IS_TAURI && nativeTitle !== lastNativeTitle) {
+    lastNativeTitle = nativeTitle;
+    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+      try { await getCurrentWindow().setTitle(lastNativeTitle); }
+      catch (error) { console.error("Could not update the Agents window title.", error); }
+    });
+  }
+  say(title, tAgents("agents.title", {}, language));
+  close.title = tAgents("agents.hide", {}, language);
+  close.setAttribute("aria-label", tAgents("agents.hideList", {}, language));
+  list.setAttribute("aria-label", tAgents("agents.listLabel", {}, language));
+  say(empty, tAgents("agents.empty", {}, language));
+}
+
+let lastNativeTitle = "";
+
 function makeRow(row: AgentRow): RowEl {
   const marks = h("span", { class: "ag-marks" });
   const name = h("span", { class: "ag-name" });
@@ -172,7 +197,7 @@ async function go(el: RowEl) {
   el.busy = false;
   if (went === true) return;
   el.li.classList.add("nogo");
-  el.li.title = "Window not found";
+  el.li.title = tAgents("agents.windowNotFound", {}, language);
   window.clearTimeout(el.nogo);
   el.nogo = window.setTimeout(() => {
     el.li.classList.remove("nogo");
@@ -181,15 +206,13 @@ async function go(el: RowEl) {
 }
 
 const tip = (row: AgentRow) =>
-  `${row.project}${row.count > 1 ? `: ${row.count} sessions` : ""} — click to go to its window`;
+  agentsProjectTip(row.project, row.count, language);
 
 /** What changes with the clock: the status a done row has aged into, and the time it has lasted. */
 function paintClock(el: RowEl, now: number) {
   const status = shownStatus(el.row, now);
-  if (el.li.dataset.status !== status) {
-    el.li.dataset.status = status;
-    say(el.badge, WORDS[status]);
-  }
+  if (el.li.dataset.status !== status) el.li.dataset.status = status;
+  say(el.badge, tAgents(STATUS_KEYS[status], {}, language));
   say(el.elapsed, formatElapsed(el.row.since, now));
 }
 
@@ -208,17 +231,17 @@ function paintRow(el: RowEl, row: AgentRow, now: number) {
   say(el.count, row.count >= 2 ? `×${row.count}` : "");
   el.count.hidden = row.count < 2;
   say(el.tokens, formatTokens(row.tokens));
-  if (row.level && row.tokens != null) {
+  if (row.level && row.tokens != null && row.percent != null) {
     el.tokens.dataset.level = row.level;
-    el.tokens.title = `Context ${row.percent}%`;
+    el.tokens.title = agentsContextLabel(row.percent, language);
   } else {
     delete el.tokens.dataset.level;
     el.tokens.removeAttribute("title");
   }
   say(el.message, row.message ?? "");
   el.message.hidden = !row.message;
-  if (!el.li.classList.contains("nogo")) el.li.title = tip(row);
-  el.li.setAttribute("aria-label", `${row.project}, ${row.count} ${row.count === 1 ? "session" : "sessions"}, ${WORDS[shownStatus(row, now)].toLowerCase()}`);
+  el.li.title = el.li.classList.contains("nogo") ? tAgents("agents.windowNotFound", {}, language) : tip(row);
+  el.li.setAttribute("aria-label", agentsRowLabel(row.project, row.count, STATUS_KEYS[shownStatus(row, now)], language));
   paintClock(el, now);
 }
 
@@ -354,12 +377,22 @@ function take(value: unknown) {
 
 async function main() {
   const boot = await Bridge.boot();
-  if (boot) settings = { ...settings, ...boot.settings };
+  let systemLanguage: Language = "en";
+  if (boot) {
+    settings = { ...settings, ...boot.settings };
+    systemLanguage = boot.systemLanguage;
+    language = effectiveLanguage(settings.language, systemLanguage);
+  }
+  paintCopy();
+  page.style.visibility = "";
   applyAppearance();
   applyFade();
   systemStill.addEventListener("change", applyAppearance);
   await onEvent<Settings>("settings-changed", (next) => {
     settings = { ...settings, ...next };
+    language = effectiveLanguage(settings.language, systemLanguage);
+    paintCopy();
+    render();
     applyAppearance();
     // Live: a new opacity, or the fade turned off or on, shows at once.
     calmSince = Date.now();
