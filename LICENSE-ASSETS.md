@@ -23,6 +23,11 @@ What Nook ships instead is its own:
 - **the interface icons**, which come from Lucide and Simple Icons under their
   own licences (see [NOTICE](NOTICE)).
 
+The two profile pictures in `windows/src/settings/people/` are the exception: they are
+the GitHub avatars of Nook's author and of a contributor, shown in the About section
+to credit them. They belong to those people and are not covered by the MIT licence;
+a fork should remove them.
+
 Gullu, the icons, the sounds, the wallpapers and the installer artwork are original to Nook and are covered by the
 same MIT licence as the code. The name "Nook" and the look of Gullu are the
 project's; if you fork Nook to ship your own app, give it your own name and icon.

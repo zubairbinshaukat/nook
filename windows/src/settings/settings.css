@@ -2358,18 +2358,76 @@ body.settings-window {
   background: var(--card);
 }
 
+/* The owner's card: a soft wash of the accent behind the picture and the name. */
+.sp-owner {
+  position: relative;
+  overflow: hidden;
+  padding: 16px;
+  background:
+    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--accent-soft) 85%, transparent), transparent 60%),
+    var(--card);
+}
+
+.sp-owner-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.sp-owner-text {
+  min-width: 0;
+}
+
 .sp-made {
   margin: 0;
-  font: 600 14px/20px var(--font-title);
-  letter-spacing: -0.005em;
+  font: 650 16px/22px var(--font-title);
+  letter-spacing: -0.01em;
   color: var(--text);
+}
+
+.sp-owner-role {
+  margin: 2px 0 0;
+  font: 400 12.5px/18px var(--font);
+  color: var(--text-2);
 }
 
 .sp-links {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin: 12px 0 0 -2px;
+  margin: 14px 0 0;
+}
+
+.sp-owner .sp-social {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+}
+
+/* A person's picture, shipped with the app (never fetched), in a ring of the accent. */
+.sp-face {
+  flex: 0 0 auto;
+  display: block;
+  border-radius: 50%;
+  padding: 2px;
+  background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 40%, #f0a35e));
+}
+
+.sp-face img {
+  display: block;
+  border-radius: 50%;
+  border: 2px solid var(--card);
+  object-fit: cover;
+  user-select: none;
+}
+
+.sp-face-lg img {
+  width: 56px;
+  height: 56px;
+}
+
+.sp-face-md img {
+  width: 40px;
+  height: 40px;
 }
 
 /* ── Contributors: one card, a line of thanks, a row per person ─────────── */
@@ -2395,21 +2453,6 @@ body.settings-window {
   border: 1px solid color-mix(in srgb, var(--edge) 35%, transparent);
   border-radius: 10px;
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 70%, transparent), transparent 70%);
-}
-
-/* Initials, not a picture: Nook loads nothing from the internet. */
-.sp-contrib-face {
-  flex: 0 0 38px;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #f0a35e));
-  box-shadow: 0 0 0 2px var(--card), 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
-  color: #fff;
-  font: 650 13px/1 var(--font-title);
-  letter-spacing: 0.02em;
 }
 
 .sp-contrib-text {

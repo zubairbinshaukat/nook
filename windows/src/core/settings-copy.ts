@@ -317,6 +317,7 @@ const COPY = {
   "Made by": ["Автор", "Autor", "Автор"],
   "Zubair Bin Shaukat's links": ["Посилання Zubair Bin Shaukat", "Linki Zubaira Bin Shaukata", "Ссылки Zubair Bin Shaukat"],
   "Open source, under the MIT licence.": ["Відкритий код за ліцензією MIT.", "Oprogramowanie open source na licencji MIT.", "Открытый исходный код по лицензии MIT."],
+  "Creator and maintainer of Nook": ["Автор і супровідник Nook", "Twórca i opiekun Nook", "Автор и сопровождающий Nook"],
   "Contributors": ["Учасники", "Współtwórcy", "Участники"],
   "Thank you to the people who gave their time to make Nook better.": ["Дякуємо всім, хто присвятив свій час, щоб зробити Nook кращим.", "Dziękujemy wszystkim, którzy poświęcili swój czas, aby ulepszyć Nook.", "Спасибо всем, кто посвятил своё время, чтобы сделать Nook лучше."],
   "Translation into Ukrainian, Polish and Russian": ["Переклад українською, польською та російською", "Tłumaczenie na ukraiński, polski i rosyjski", "Перевод на украинский, польский и русский"],

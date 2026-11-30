@@ -30,6 +30,9 @@ import { LOOK_RESET_FIELDS, lookAtDefaults, lookResetPatch } from "./reset";
 import { isBotTheme, mountBot, refreshBots, startBots, wearBotTheme } from "./bots";
 import { COMPACT_BOT, COMPACT_CELLS, cellIcon, islandPreview } from "./island-preview";
 import { SPRING, flip, icon, reorderable, segmented, slider, toggle, type Toggle } from "./ui";
+// The people of the About section, as pictures shipped inside the app: nothing is fetched.
+import ownerFace from "./people/zubairbinshaukat.jpg";
+import valenticusFace from "./people/valenticus.jpg";
 import { applySettingsEchoEffects, composeShortcutRefusal, createLocalizedPainter, formatSettingsDuration, shortcutProblemText } from "./settings-behavior";
 
 // ── What the window knows ─────────────────────────────────────────────────────
@@ -2196,9 +2199,14 @@ const LINKS: readonly { which: AboutLink; name: string; where: string; mark: () 
  * The people who helped make Nook, credited in the About section. As with the
  * owner's links, the address a card opens is a constant in Rust (about.rs).
  */
-const CONTRIBUTORS: readonly { which: AboutLink; name: string; initials: string; handle: string; work: string }[] = [
-  { which: "valenticus", name: "Valentyn Fetisov", initials: "VF", handle: "valenticus", work: "Translation into Ukrainian, Polish and Russian" },
+const CONTRIBUTORS: readonly { which: AboutLink; name: string; face: string; handle: string; work: string }[] = [
+  { which: "valenticus", name: "Valentyn Fetisov", face: valenticusFace, handle: "valenticus", work: "Translation into Ukrainian, Polish and Russian" },
 ];
+
+/** A person's picture, bundled with the app, in a soft ring. */
+const face = (src: string, size: "lg" | "md") =>
+  h("span", { class: `sp-face sp-face-${size}`, "aria-hidden": "true" },
+    h("img", { src, alt: "", width: size === "lg" ? 56 : 40, height: size === "lg" ? 56 : 40, draggable: "false" }));
 
 /**
  * Updates: the one thing Nook uses the internet for, and only on the user's
@@ -2271,7 +2279,7 @@ function aboutSection(): Kid[] {
     setLocalizedAttribute(button, "aria-label", `${name}: ${where}. Opens in your browser.`);
     return button;
   };
-  const contributor = ({ which, name, initials, handle, work }: (typeof CONTRIBUTORS)[number]) => {
+  const contributor = ({ which, name, face: picture, handle, work }: (typeof CONTRIBUTORS)[number]) => {
     const where = `github.com/${handle}`;
     const button = h("button", {
       class: "sp-contrib-gh", type: "button", title: where,
@@ -2279,7 +2287,7 @@ function aboutSection(): Kid[] {
     }, brand(BRANDS.github, 14), h("span", { text: `@${handle}`, "data-no-l10n": "" }));
     setLocalizedAttribute(button, "aria-label", `${name}: ${where}. Opens in your browser.`);
     return h("li", { class: "sp-contrib" },
-      h("span", { class: "sp-contrib-face", "aria-hidden": "true", text: initials, "data-no-l10n": "" }),
+      face(picture, "md"),
       h("div", { class: "sp-contrib-text" },
         h("p", { class: "sp-contrib-name", text: name, "data-no-l10n": "" }),
         h("p", { class: "sp-contrib-work", text: work })),
@@ -2309,8 +2317,12 @@ function aboutSection(): Kid[] {
           icon(LUCIDE.folderOpen, 16), h("span", { class: "sp-link-text", text: "Open the log folder" }), icon(LUCIDE.arrowUpRight, 14))),
       "Open the log folder", null, "logs log folder open explorer files")),
     findable(bare("Made by",
-      h("div", { class: "sp-credit" },
-        h("p", { class: "sp-made", text: "Zubair Bin Shaukat" }),
+      h("div", { class: "sp-credit sp-owner" },
+        h("div", { class: "sp-owner-head" },
+          face(ownerFace, "lg"),
+          h("div", { class: "sp-owner-text" },
+            h("p", { class: "sp-made", text: "Zubair Bin Shaukat", "data-no-l10n": "" }),
+            h("p", { class: "sp-owner-role", text: "Creator and maintainer of Nook" }))),
         h("div", { class: "sp-links", role: "group", "aria-label": "Zubair Bin Shaukat's links" }, ...LINKS.map(link))),
       h("p", { class: "sp-credits", text: "Open source, under the MIT licence." })),
     "Made by", "Zubair Bin Shaukat. Open source, under the MIT licence.",
