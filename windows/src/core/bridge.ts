@@ -495,7 +495,7 @@ export async function onEvent<T>(name: string, handler: (payload: T) => void) {
 // ── The settings window's own commands (src/settings) ─────────────────────────
 
 /** The About section's links. The page names one; its address is a constant in Rust (about.rs). */
-export type AboutLink = "portfolio" | "github" | "linkedin" | "x";
+export type AboutLink = "portfolio" | "github" | "linkedin" | "x" | "valenticus";
 
 /** Where Nook keeps its files, as Rust works them out. */
 export interface DataPaths {

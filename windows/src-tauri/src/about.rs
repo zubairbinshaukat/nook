@@ -14,6 +14,8 @@ const PORTFOLIO_URL: &str = "https://zubyr.dev";
 const GITHUB_URL: &str = "https://github.com/zubairbinshaukat";
 const LINKEDIN_URL: &str = "https://www.linkedin.com/in/zubairbinshaukat";
 const X_URL: &str = "https://x.com/zubyrdev";
+/// Contributors, credited in the About section.
+const VALENTICUS_URL: &str = "https://github.com/valenticus";
 
 /// The links of the About section. A name that is not one of these does not
 /// reach the command: it fails to deserialize, and nothing is opened.
@@ -24,6 +26,7 @@ pub enum Link {
     Github,
     Linkedin,
     X,
+    Valenticus,
 }
 
 impl Link {
@@ -34,6 +37,7 @@ impl Link {
             Link::Github => GITHUB_URL,
             Link::Linkedin => LINKEDIN_URL,
             Link::X => X_URL,
+            Link::Valenticus => VALENTICUS_URL,
         }
     }
 }
@@ -87,8 +91,9 @@ mod tests {
         assert_eq!(link("github").unwrap().url(), "https://github.com/zubairbinshaukat");
         assert_eq!(link("linkedin").unwrap().url(), "https://www.linkedin.com/in/zubairbinshaukat");
         assert_eq!(link("x").unwrap().url(), "https://x.com/zubyrdev");
+        assert_eq!(link("valenticus").unwrap().url(), "https://github.com/valenticus");
         // Every one is a plain https address: nothing a shell or a handler would read as more.
-        for which in [Link::Portfolio, Link::Github, Link::Linkedin, Link::X] {
+        for which in [Link::Portfolio, Link::Github, Link::Linkedin, Link::X, Link::Valenticus] {
             let url = which.url();
             assert!(url.starts_with("https://"), "{url}");
             assert!(url.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-')), "{url}");

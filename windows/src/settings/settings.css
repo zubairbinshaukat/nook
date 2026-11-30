@@ -2372,6 +2372,101 @@ body.settings-window {
   margin: 12px 0 0 -2px;
 }
 
+/* ── Contributors: one card, a line of thanks, a row per person ─────────── */
+.sp-contribs-lead {
+  margin: 0;
+  font: 400 12.5px/18px var(--font);
+  color: var(--text-2);
+}
+
+.sp-contrib-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.sp-contrib {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 10px;
+  border: 1px solid color-mix(in srgb, var(--edge) 35%, transparent);
+  border-radius: 10px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 70%, transparent), transparent 70%);
+}
+
+/* Initials, not a picture: Nook loads nothing from the internet. */
+.sp-contrib-face {
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #f0a35e));
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  color: #fff;
+  font: 650 13px/1 var(--font-title);
+  letter-spacing: 0.02em;
+}
+
+.sp-contrib-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sp-contrib-name {
+  margin: 0;
+  font: 600 13.5px/19px var(--font-title);
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+
+.sp-contrib-work {
+  margin: 1px 0 0;
+  font: 400 12px/17px var(--font);
+  color: var(--text-2);
+}
+
+.sp-contrib-gh {
+  appearance: none;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--edge) 45%, transparent);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font: 500 12px/1 var(--font);
+  cursor: pointer;
+  transition: background 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out;
+}
+
+.sp-contrib-gh svg {
+  color: var(--text-2);
+  transition: color 0.14s ease-out;
+}
+
+.sp-contrib-gh:hover {
+  background: var(--hover);
+  border-color: var(--edge);
+}
+
+.sp-contrib-gh:hover svg,
+.sp-contrib-gh:focus-visible svg {
+  color: var(--accent-text);
+}
+
+.sp-contrib-gh:active {
+  background: var(--press);
+  transform: translateY(0.5px);
+}
+
 .sp-social {
   appearance: none;
   min-width: 0;

@@ -2193,6 +2193,14 @@ const LINKS: readonly { which: AboutLink; name: string; where: string; mark: () 
 ];
 
 /**
+ * The people who helped make Nook, credited in the About section. As with the
+ * owner's links, the address a card opens is a constant in Rust (about.rs).
+ */
+const CONTRIBUTORS: readonly { which: AboutLink; name: string; initials: string; handle: string; work: string }[] = [
+  { which: "valenticus", name: "Valentyn Fetisov", initials: "VF", handle: "valenticus", work: "Translation into Ukrainian, Polish and Russian" },
+];
+
+/**
  * Updates: the one thing Nook uses the internet for, and only on the user's
  * say — the switch (a check a day) or the button (a check now). What a check
  * found is said here; the island says it too while the switch is on.
@@ -2263,6 +2271,20 @@ function aboutSection(): Kid[] {
     setLocalizedAttribute(button, "aria-label", `${name}: ${where}. Opens in your browser.`);
     return button;
   };
+  const contributor = ({ which, name, initials, handle, work }: (typeof CONTRIBUTORS)[number]) => {
+    const where = `github.com/${handle}`;
+    const button = h("button", {
+      class: "sp-contrib-gh", type: "button", title: where,
+      "aria-label": `${name}: ${where}. Opens in your browser.`, onclick: () => void nook.openLink(which),
+    }, brand(BRANDS.github, 14), h("span", { text: `@${handle}`, "data-no-l10n": "" }));
+    setLocalizedAttribute(button, "aria-label", `${name}: ${where}. Opens in your browser.`);
+    return h("li", { class: "sp-contrib" },
+      h("span", { class: "sp-contrib-face", "aria-hidden": "true", text: initials, "data-no-l10n": "" }),
+      h("div", { class: "sp-contrib-text" },
+        h("p", { class: "sp-contrib-name", text: name, "data-no-l10n": "" }),
+        h("p", { class: "sp-contrib-work", text: work })),
+      button);
+  };
   return [
     head("about"),
     h("div", { class: "sp-about" },
@@ -2293,6 +2315,12 @@ function aboutSection(): Kid[] {
       h("p", { class: "sp-credits", text: "Open source, under the MIT licence." })),
     "Made by", "Zubair Bin Shaukat. Open source, under the MIT licence.",
     "author made by credits github linkedin website portfolio contact licence license open source", true),
+    findable(bare("Contributors",
+      h("div", { class: "sp-credit sp-contribs" },
+        h("p", { class: "sp-contribs-lead", text: "Thank you to the people who gave their time to make Nook better." }),
+        h("ul", { class: "sp-contrib-list", role: "list" }, ...CONTRIBUTORS.map(contributor)))),
+    "Contributors", "Thank you to the people who gave their time to make Nook better.",
+    `contributors contributor credits thanks people help translation translations ${CONTRIBUTORS.map((c) => `${c.name} ${c.handle}`).join(" ")}`, true),
   ];
 }
 
