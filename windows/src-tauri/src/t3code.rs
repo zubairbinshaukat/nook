@@ -437,7 +437,9 @@ mod tests {
         let program = fake(&dir, "t3", "echo %1 %2 > \"%~dp0args.txt\"");
         let folder = dir.to_string_lossy().to_string();
         assert_eq!(open_app(&program, Some(&folder)), Ok(()));
-        assert_eq!(std::fs::read_to_string(dir.join("args.txt")).unwrap().trim(), format!("app {folder}"));
+        // A path with a character such as `~` (a runner's short `RUNNER~1`) reaches a .cmd quoted: still the same folder.
+        let said_args = std::fs::read_to_string(dir.join("args.txt")).unwrap().trim().replace('"', "");
+        assert_eq!(said_args, format!("app {folder}"));
         // No folder to give: nothing is started, and the sentence says what is missing.
         let err = said(open_app(&program, None));
         assert!(err.starts_with("T3 Code's window couldn't be found."), "{err}");
