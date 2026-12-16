@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.2.4
+
+- Nook in four languages: English, Ukrainian, Polish and Russian. Pick one in
+  Settings; Settings, the island, the Shelf and the agents list follow it at
+  once, without resetting a timer, a draft or a session. Names of tools,
+  commands, paths and whatever an agent wrote stay as they are. Contributed by
+  Valentyn Fetisov.
+- Clock and battery cells for the compact island, to choose beside CPU, GPU,
+  memory, usage and waiting in Settings. The battery cell is offered only on a
+  computer that has a battery. Contributed by Valentyn Fetisov.
+- Rotate Claude and Codex usage (off by default, needs "Read Codex usage
+  limits"): the compact island switches between the two every five seconds,
+  only while both have fresh data, and otherwise shows Claude's usage as
+  before. Contributed by Valentyn Fetisov.
+- Settings, Connect now says when a tool's hooks are only partly installed:
+  it shows "Needs repair" and which events are missing, and Repair adds Nook's
+  missing entries and keeps your other hooks. Contributed by Valentyn Fetisov.
+- T3 Code sessions work: the arrow brings T3 Code's window forward (or opens
+  the session's folder in it), and a finished session's reply goes to its own
+  thread through T3 Code's `t3` command. Claude Code run by T3 Code used to be
+  refused as an unknown host. Only sessions T3 Code itself runs get a reply
+  box, not a Claude Code typed in one of its terminals.
+- The island no longer comes back as a black box after your PC was locked for
+  hours, slept or woke: Nook notices the lock, the resume, the display
+  changing or a WebView2 process dying, makes the island and the agents list
+  transparent again and loads the page again if it died. A permission request
+  still waiting is shown again on it.
+- The island's window is placed in one step and checked, so the top dock no
+  longer opens in the middle of the screen at 125 % display scale. Nook's log
+  says where it meant to put it and where it is.
+- Links to VS Code, Cursor and the Claude app open through the editor's own
+  command, so a Scoop or unzipped VS Code no longer shows the Microsoft Store's
+  "look for an app" prompt. When nothing is set up to open a link, Nook says so.
+- Restart Nook in the tray menu, just above Quit. Before Nook restarts or
+  quits it declines every request still waiting, so its relay exits at once
+  and the agent asks in the terminal; nothing is ever allowed that way.
+- Settings, About credits the people who contributed, with their GitHub
+  pictures. The pictures come with the app; Nook fetches nothing.
 ## 0.2.3
 
 - Codex's 5-hour and 7-day usage limits, beside Claude's in the header, if
