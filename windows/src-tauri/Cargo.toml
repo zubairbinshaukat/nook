@@ -63,6 +63,8 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Dwm",
   "Win32_System_RemoteDesktop",
   "Win32_System_SystemServices",
+  # Which program opens a link or an editor's own command, read from the registry (platform/windows.rs).
+  "Win32_System_Registry",
 ] }
 # The WebView2 bindings Tauri itself is built on (already in the tree, same version),
 # for the one thing Tauri has no call for: being told that a WebView2 process died.
